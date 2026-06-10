@@ -3,7 +3,7 @@ import os
 import numpy as np
 from PIL import Image
 
-from framecropper.exporter import crop_rgb, export_frames
+from framecropper.exporter import crop_rgb, export_frames, process_frame
 from framecropper.extractor import FrameSource
 
 
@@ -61,6 +61,30 @@ def test_export_step(tmp_path):
     assert saved == 4
     assert len(files) == 4
     assert files == ["frame_0001.png", "frame_0002.png", "frame_0003.png", "frame_0004.png"]
+
+
+def test_process_frame_resize():
+    f = np.zeros((48, 64, 3), dtype=np.uint8)
+    out = process_frame(f, (0, 0, 64, 48), target_size=(16, 12))
+    assert out.shape == (12, 16, 3)
+    same = process_frame(f, (0, 0, 64, 48), target_size=None)
+    assert same.shape == (48, 64, 3)
+    sharp = process_frame(f, (0, 0, 64, 48), target_size=(8, 6), resample="sharp")
+    assert sharp.shape == (6, 8, 3)
+
+
+def test_export_target_size(tmp_path):
+    gif = tmp_path / "clip5.gif"
+    n, w, h = _make_gif(str(gif), n=5)
+    src = FrameSource(str(gif))
+    out = tmp_path / "small"
+    saved, _ = export_frames(src, (0, 0, w, h), str(out), target_size=(16, 12))
+    src.close()
+    from PIL import Image
+
+    im = Image.open(out / "frame_0001.png")
+    assert im.size == (16, 12)
+    assert saved == n
 
 
 def test_iter_matches_count(tmp_path):

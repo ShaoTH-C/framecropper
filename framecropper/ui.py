@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 
 import numpy as np
-from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,13 +19,14 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from .exporter import export_frames
+from .exporter import export_frames, process_frame
 from .extractor import FrameSource
 
 HANDLE_PX = 8
@@ -318,12 +319,38 @@ class ImageCanvas(QWidget):
         return pts
 
 
+class PixelPreview(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(220, 130)
+        self._pix: QPixmap | None = None
+
+    def set_image(self, arr):
+        self._pix = numpy_to_qpixmap(arr) if (arr is not None and arr.size) else None
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(18, 18, 18))
+        if self._pix is None:
+            p.setPen(QColor(120, 120, 120))
+            p.drawText(self.rect(), Qt.AlignCenter, "像素预览")
+            return
+        iw, ih = self._pix.width(), self._pix.height()
+        s = min(self.width() / iw, self.height() / ih)
+        dw, dh = iw * s, ih * s
+        x = (self.width() - dw) / 2
+        y = (self.height() - dh) / 2
+        p.setRenderHint(QPainter.SmoothPixmapTransform, False)
+        p.drawPixmap(QRectF(x, y, dw, dh), self._pix, QRectF(self._pix.rect()))
+
+
 class ExportWorker(QObject):
     progress = Signal(int, int)
     finished = Signal(int, str)
     error = Signal(str)
 
-    def __init__(self, path, rect, out_dir, fmt, make_zip, step):
+    def __init__(self, path, rect, out_dir, fmt, make_zip, step, target_size, resample):
         super().__init__()
         self.path = path
         self.rect = rect
@@ -331,13 +358,15 @@ class ExportWorker(QObject):
         self.fmt = fmt
         self.make_zip = make_zip
         self.step = step
+        self.target_size = target_size
+        self.resample = resample
 
     def run(self):
         try:
             src = FrameSource(self.path)
             saved, zip_path = export_frames(
                 src, self.rect, self.out_dir, self.fmt, self.make_zip,
-                step=self.step,
+                step=self.step, target_size=self.target_size, resample=self.resample,
                 progress=lambda d, t: self.progress.emit(d, t),
             )
             src.close()
@@ -355,6 +384,9 @@ class MainWindow(QMainWindow):
         self.path = None
         self._thread = None
         self._worker = None
+        self._cur_frame = None
+        self._play_timer = QTimer(self)
+        self._play_timer.timeout.connect(self._advance_frame)
         self._build_ui()
 
     def _build_ui(self):
@@ -366,8 +398,14 @@ class MainWindow(QMainWindow):
         self.canvas.rectChanged.connect(self._on_canvas_rect)
         root.addWidget(self.canvas, 3)
 
-        side = QVBoxLayout()
-        root.addLayout(side, 1)
+        side_host = QWidget()
+        side = QVBoxLayout(side_host)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(360)
+        scroll.setWidget(side_host)
+        root.addWidget(scroll, 1)
 
         self.open_btn = QPushButton("打开视频 / GIF")
         self.open_btn.clicked.connect(self._open)
@@ -381,12 +419,17 @@ class MainWindow(QMainWindow):
 
         side.addWidget(QLabel("帧"))
         nav = QHBoxLayout()
+        self.play_btn = QPushButton("▶")
+        self.play_btn.setFixedWidth(36)
+        self.play_btn.setEnabled(False)
+        self.play_btn.clicked.connect(self._toggle_play)
         self.frame_slider = QSlider(Qt.Horizontal)
         self.frame_slider.setEnabled(False)
         self.frame_slider.valueChanged.connect(self._on_slider)
         self.frame_spin = QSpinBox()
         self.frame_spin.setEnabled(False)
         self.frame_spin.valueChanged.connect(self.frame_slider.setValue)
+        nav.addWidget(self.play_btn)
         nav.addWidget(self.frame_slider, 1)
         nav.addWidget(self.frame_spin)
         side.addLayout(nav)
@@ -441,6 +484,33 @@ class MainWindow(QMainWindow):
         self.black_cb = QCheckBox("预览: 选区外纯黑")
         self.black_cb.toggled.connect(self.canvas.set_black_outside)
         side.addWidget(self.black_cb)
+
+        side.addWidget(self._hline())
+        side.addWidget(QLabel("压缩像素 / 预览"))
+        comp_row = QHBoxLayout()
+        self.comp_cb = QCheckBox("压缩到")
+        self.comp_cb.toggled.connect(self._on_comp_changed)
+        self.sp_tw = QSpinBox(); self.sp_tw.setRange(1, 100000); self.sp_tw.setValue(160)
+        self.sp_th = QSpinBox(); self.sp_th.setRange(1, 100000); self.sp_th.setValue(50)
+        self.sp_tw.valueChanged.connect(self._on_comp_changed)
+        self.sp_th.valueChanged.connect(self._on_comp_changed)
+        comp_row.addWidget(self.comp_cb)
+        comp_row.addWidget(self.sp_tw)
+        comp_row.addWidget(QLabel("x"))
+        comp_row.addWidget(self.sp_th)
+        comp_row.addWidget(QLabel("px"))
+        side.addLayout(comp_row)
+        res_row = QHBoxLayout()
+        res_row.addWidget(QLabel("缩放"))
+        self.res_combo = QComboBox()
+        self.res_combo.addItems(["平滑", "锐利(像素)"])
+        self.res_combo.currentIndexChanged.connect(self._on_comp_changed)
+        res_row.addWidget(self.res_combo, 1)
+        side.addLayout(res_row)
+        self.pixel_preview = PixelPreview()
+        side.addWidget(self.pixel_preview)
+        self.pixel_lbl = QLabel("像素预览")
+        side.addWidget(self.pixel_lbl)
 
         side.addWidget(self._hline())
 
@@ -540,6 +610,7 @@ class MainWindow(QMainWindow):
         self.frame_spin.setEnabled(True)
         self.frame_spin.setRange(0, max(s.count - 1, 0))
         self.export_btn.setEnabled(True)
+        self.play_btn.setEnabled(True)
 
         default_w = min(160, s.width)
         default_h = min(50, s.height)
@@ -559,7 +630,9 @@ class MainWindow(QMainWindow):
             self.status_lbl.setText(f"读取帧失败: {exc}")
             return
         self.canvas.set_frame(arr)
+        self._cur_frame = arr
         self.frame_lbl.setText(f"{idx + 1} / {self.source.count}")
+        self._refresh_pixel_preview()
 
     def _on_slider(self, v):
         if self.frame_spin.value() != v:
@@ -573,6 +646,7 @@ class MainWindow(QMainWindow):
             sp.blockSignals(True)
             sp.setValue(val)
             sp.blockSignals(False)
+        self._refresh_pixel_preview()
 
     def _on_pos_spin(self):
         self._apply_spin_rect()
@@ -589,6 +663,7 @@ class MainWindow(QMainWindow):
     def _apply_spin_rect(self):
         self.canvas.set_rect(self.sp_x.value(), self.sp_y.value(),
                              self.sp_w.value(), self.sp_h.value(), emit=False)
+        self._refresh_pixel_preview()
 
     def _set_spin(self, sp, val):
         sp.blockSignals(True)
@@ -628,6 +703,51 @@ class MainWindow(QMainWindow):
         out = math.ceil(self.source.count / step)
         self.count_lbl.setText(f"将导出: {out} 张 (共 {self.source.count} 帧)")
 
+    def _target_size(self):
+        if self.comp_cb.isChecked():
+            return (self.sp_tw.value(), self.sp_th.value())
+        return None
+
+    def _resample(self):
+        return "sharp" if self.res_combo.currentIndex() == 1 else "smooth"
+
+    def _on_comp_changed(self):
+        self._refresh_pixel_preview()
+
+    def _refresh_pixel_preview(self):
+        if self._cur_frame is None:
+            self.pixel_preview.set_image(None)
+            self.pixel_lbl.setText("像素预览")
+            return
+        out = process_frame(self._cur_frame, self.canvas.rect_ints(),
+                            self._target_size(), self._resample())
+        self.pixel_preview.set_image(out)
+        if out.size:
+            h, w = out.shape[:2]
+            tag = " (压缩)" if self.comp_cb.isChecked() else ""
+            self.pixel_lbl.setText(f"像素预览  {w}x{h}{tag}")
+        else:
+            self.pixel_lbl.setText("像素预览")
+
+    def _toggle_play(self):
+        if self._play_timer.isActive():
+            self._play_timer.stop()
+            self.play_btn.setText("▶")
+            return
+        if not self.source:
+            return
+        fps = self.source.fps if 1 <= self.source.fps <= 60 else 12
+        self._play_timer.start(max(1, int(1000 / fps)))
+        self.play_btn.setText("⏸")
+
+    def _advance_frame(self):
+        if not self.source:
+            return
+        v = self.frame_slider.value() + 1
+        if v > self.frame_slider.maximum():
+            v = 0
+        self.frame_slider.setValue(v)
+
     def _apply_preset(self):
         if not self.source:
             return
@@ -655,6 +775,8 @@ class MainWindow(QMainWindow):
         fmt = self.fmt_combo.currentText().lower()
         make_zip = self.zip_cb.isChecked()
         step = max(1, self.sp_step.value())
+        target = self._target_size()
+        resample = self._resample()
 
         self._set_busy(True)
         self.progress.setVisible(True)
@@ -663,7 +785,8 @@ class MainWindow(QMainWindow):
         self.status_lbl.setText("导出中...")
 
         self._thread = QThread()
-        self._worker = ExportWorker(self.path, rect, out_dir, fmt, make_zip, step)
+        self._worker = ExportWorker(self.path, rect, out_dir, fmt, make_zip, step,
+                                    target, resample)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)
@@ -692,10 +815,15 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "导出失败", msg)
 
     def _set_busy(self, busy):
-        for w in (self.open_btn, self.export_btn, self.frame_slider, self.frame_spin):
+        if busy and self._play_timer.isActive():
+            self._play_timer.stop()
+            self.play_btn.setText("▶")
+        for w in (self.open_btn, self.export_btn, self.frame_slider, self.frame_spin,
+                  self.play_btn):
             w.setEnabled(not busy)
 
     def closeEvent(self, e):
+        self._play_timer.stop()
         if self.source:
             self.source.close()
         super().closeEvent(e)

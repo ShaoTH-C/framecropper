@@ -5,6 +5,15 @@ import zipfile
 
 import numpy as np
 
+try:
+    from PIL.Image import Resampling
+
+    _LANCZOS, _NEAREST = Resampling.LANCZOS, Resampling.NEAREST
+except Exception:
+    from PIL import Image as _PILImage
+
+    _LANCZOS, _NEAREST = _PILImage.LANCZOS, _PILImage.NEAREST
+
 
 def crop_rgb(frame: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
     H, W = frame.shape[:2]
@@ -15,10 +24,22 @@ def crop_rgb(frame: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
     return frame[y0:y1, x0:x1]
 
 
-def export_frames(source, rect, out_dir, fmt="png", make_zip=False, step=1, progress=None):
+def process_frame(frame, rect, target_size=None, resample="smooth"):
+    crop = crop_rgb(frame, *rect)
+    if target_size and crop.size:
+        tw, th = int(target_size[0]), int(target_size[1])
+        if tw > 0 and th > 0 and (crop.shape[1], crop.shape[0]) != (tw, th):
+            from PIL import Image
+
+            flt = _NEAREST if resample == "sharp" else _LANCZOS
+            crop = np.asarray(Image.fromarray(crop).resize((tw, th), flt))
+    return crop
+
+
+def export_frames(source, rect, out_dir, fmt="png", make_zip=False, step=1,
+                  target_size=None, resample="smooth", progress=None):
     from PIL import Image
 
-    x, y, w, h = rect
     step = max(1, int(step))
     os.makedirs(out_dir, exist_ok=True)
     total = max(source.count, 1)
@@ -30,10 +51,10 @@ def export_frames(source, rect, out_dir, fmt="png", make_zip=False, step=1, prog
     for i, frame in enumerate(source.iter_frames()):
         if i % step != 0:
             continue
-        crop = crop_rgb(frame, x, y, w, h)
-        if crop.size == 0:
+        out = process_frame(frame, rect, target_size, resample)
+        if out.size == 0:
             continue
-        img = Image.fromarray(crop)
+        img = Image.fromarray(out)
         path = os.path.join(out_dir, f"frame_{saved + 1:0{pad}d}.{ext}")
         if ext == "jpg":
             img.save(path, quality=95)
