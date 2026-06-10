@@ -385,6 +385,7 @@ class MainWindow(QMainWindow):
         self._thread = None
         self._worker = None
         self._cur_frame = None
+        self._comp_driver = "w"
         self._play_timer = QTimer(self)
         self._play_timer.timeout.connect(self._advance_frame)
         self._build_ui()
@@ -486,20 +487,23 @@ class MainWindow(QMainWindow):
         side.addWidget(self.black_cb)
 
         side.addWidget(self._hline())
-        side.addWidget(QLabel("压缩像素 / 预览"))
+        side.addWidget(QLabel("压缩像素 / 预览 (等比例)"))
         comp_row = QHBoxLayout()
         self.comp_cb = QCheckBox("压缩到")
-        self.comp_cb.toggled.connect(self._on_comp_changed)
+        self.comp_cb.toggled.connect(self._on_comp_toggle)
         self.sp_tw = QSpinBox(); self.sp_tw.setRange(1, 100000); self.sp_tw.setValue(160)
         self.sp_th = QSpinBox(); self.sp_th.setRange(1, 100000); self.sp_th.setValue(50)
-        self.sp_tw.valueChanged.connect(self._on_comp_changed)
-        self.sp_th.valueChanged.connect(self._on_comp_changed)
+        self.sp_tw.valueChanged.connect(lambda _v: self._on_comp_size("w"))
+        self.sp_th.valueChanged.connect(lambda _v: self._on_comp_size("h"))
         comp_row.addWidget(self.comp_cb)
         comp_row.addWidget(self.sp_tw)
         comp_row.addWidget(QLabel("x"))
         comp_row.addWidget(self.sp_th)
         comp_row.addWidget(QLabel("px"))
         side.addLayout(comp_row)
+        self.comp_hint = QLabel("填一个，另一个按选区比例自动")
+        self.comp_hint.setStyleSheet("color: gray; font-size: 11px;")
+        side.addWidget(self.comp_hint)
         res_row = QHBoxLayout()
         res_row.addWidget(QLabel("缩放"))
         self.res_combo = QComboBox()
@@ -711,6 +715,24 @@ class MainWindow(QMainWindow):
     def _resample(self):
         return "sharp" if self.res_combo.currentIndex() == 1 else "smooth"
 
+    def _crop_aspect(self):
+        _, _, w, h = self.canvas.rect_ints()
+        return (w / h) if h else 1.0
+
+    def _sync_comp_to_ratio(self):
+        aspect = self._crop_aspect()
+        if self._comp_driver == "w":
+            self._set_spin(self.sp_th, max(1, round(self.sp_tw.value() / aspect)))
+        else:
+            self._set_spin(self.sp_tw, max(1, round(self.sp_th.value() * aspect)))
+
+    def _on_comp_size(self, which):
+        self._comp_driver = which
+        self._refresh_pixel_preview()
+
+    def _on_comp_toggle(self, on):
+        self._refresh_pixel_preview()
+
     def _on_comp_changed(self):
         self._refresh_pixel_preview()
 
@@ -719,6 +741,8 @@ class MainWindow(QMainWindow):
             self.pixel_preview.set_image(None)
             self.pixel_lbl.setText("像素预览")
             return
+        if self.comp_cb.isChecked():
+            self._sync_comp_to_ratio()
         out = process_frame(self._cur_frame, self.canvas.rect_ints(),
                             self._target_size(), self._resample())
         self.pixel_preview.set_image(out)
