@@ -1,0 +1,72 @@
+import os
+
+import numpy as np
+from PIL import Image
+
+from framecropper.exporter import crop_rgb, export_frames
+from framecropper.extractor import FrameSource
+
+
+def _make_gif(path, n=8, w=64, h=48):
+    frames = []
+    for i in range(n):
+        arr = np.zeros((h, w, 3), dtype=np.uint8)
+        arr[:, :, i % 3] = (i * 30) % 256
+        arr[5:15, 5:25] = 255
+        frames.append(Image.fromarray(arr))
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=100, loop=0)
+    return n, w, h
+
+
+def test_crop_rgb_clamps():
+    f = np.arange(10 * 10 * 3, dtype=np.uint8).reshape(10, 10, 3)
+    c = crop_rgb(f, 8, 8, 50, 50)
+    assert c.shape == (2, 2, 3)
+    empty = crop_rgb(f, 20, 20, 5, 5)
+    assert empty.size == 0
+
+
+def test_gif_source_and_export(tmp_path):
+    gif = tmp_path / "clip.gif"
+    n, w, h = _make_gif(str(gif))
+    src = FrameSource(str(gif))
+    assert src.count == n
+    assert (src.width, src.height) == (w, h)
+
+    fr = src.get_frame(0)
+    assert fr.shape == (h, w, 3)
+
+    out = tmp_path / "out"
+    saved, zip_path = export_frames(src, (5, 5, 20, 10), str(out), fmt="png",
+                                    make_zip=True)
+    src.close()
+
+    assert saved == n
+    files = sorted(os.listdir(out))
+    assert len(files) == n
+    assert files[0] == "frame_0001.png"
+    first = Image.open(out / files[0])
+    assert first.size == (20, 10)
+    assert os.path.isfile(zip_path)
+
+
+def test_export_step(tmp_path):
+    gif = tmp_path / "clip3.gif"
+    n, w, h = _make_gif(str(gif), n=10)
+    src = FrameSource(str(gif))
+    out = tmp_path / "stepped"
+    saved, _ = export_frames(src, (0, 0, w, h), str(out), step=3)
+    src.close()
+    files = sorted(os.listdir(out))
+    assert saved == 4
+    assert len(files) == 4
+    assert files == ["frame_0001.png", "frame_0002.png", "frame_0003.png", "frame_0004.png"]
+
+
+def test_iter_matches_count(tmp_path):
+    gif = tmp_path / "clip2.gif"
+    n, _, _ = _make_gif(str(gif), n=12)
+    src = FrameSource(str(gif))
+    frames = list(src.iter_frames())
+    src.close()
+    assert len(frames) == n
