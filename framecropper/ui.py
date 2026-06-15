@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -388,6 +389,30 @@ class ExportWorker(QObject):
             self.error.emit(str(exc))
 
 
+class RangeSlider(QSlider):
+    def __init__(self, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self._lo = 0
+        self._hi = -1
+
+    def set_band(self, lo, hi):
+        self._lo, self._hi = lo, hi
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        span = self.maximum() - self.minimum()
+        if self._hi <= self._lo or span <= 0:
+            return
+        m = 7
+        usable = max(self.width() - 2 * m, 1)
+        x0 = m + (self._lo - self.minimum()) / span * usable
+        x1 = m + (self._hi - self.minimum()) / span * usable
+        p = QPainter(self)
+        y = self.height() / 2
+        p.fillRect(QRectF(x0, y - 2, x1 - x0, 4), QColor(0, 200, 255, 150))
+
+
 class LoopDetectWorker(QObject):
     progress = Signal(int, int)
     finished = Signal(int, int)
@@ -467,7 +492,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("FrameCropper")
         self.setWindowIcon(app_icon())
-        self.resize(1100, 720)
+        self.resize(1280, 860)
         self.source: FrameSource | None = None
         self.path = None
         self._thread = None
@@ -487,34 +512,35 @@ class MainWindow(QMainWindow):
 
         self.canvas = ImageCanvas()
         self.canvas.rectChanged.connect(self._on_canvas_rect)
-        root.addWidget(self.canvas, 3)
+        root.addWidget(self.canvas, 1)
 
         side_host = QWidget()
         side = QVBoxLayout(side_host)
+        side.setSpacing(8)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(360)
+        scroll.setMinimumWidth(430)
+        scroll.setMaximumWidth(470)
         scroll.setWidget(side_host)
-        root.addWidget(scroll, 1)
+        root.addWidget(scroll, 0)
 
+        src_box, src_l = self._group("来源")
         self.open_btn = QPushButton("打开视频 / GIF")
         self.open_btn.clicked.connect(self._open)
-        side.addWidget(self.open_btn)
-
+        src_l.addWidget(self.open_btn)
         self.info_lbl = QLabel("未加载")
         self.info_lbl.setWordWrap(True)
-        side.addWidget(self.info_lbl)
+        src_l.addWidget(self.info_lbl)
+        side.addWidget(src_box)
 
-        side.addWidget(self._hline())
-
-        side.addWidget(QLabel("帧"))
+        play_box, play_l = self._group("播放 / 时间区间")
         nav = QHBoxLayout()
         self.play_btn = QPushButton("▶")
         self.play_btn.setFixedWidth(36)
         self.play_btn.setEnabled(False)
         self.play_btn.clicked.connect(self._toggle_play)
-        self.frame_slider = QSlider(Qt.Horizontal)
+        self.frame_slider = RangeSlider()
         self.frame_slider.setEnabled(False)
         self.frame_slider.valueChanged.connect(self._on_slider)
         self.frame_spin = QSpinBox()
@@ -523,22 +549,21 @@ class MainWindow(QMainWindow):
         nav.addWidget(self.play_btn)
         nav.addWidget(self.frame_slider, 1)
         nav.addWidget(self.frame_spin)
-        side.addLayout(nav)
+        play_l.addLayout(nav)
+        info_row = QHBoxLayout()
         self.frame_lbl = QLabel("- / -")
-        side.addWidget(self.frame_lbl)
-
-        speed_row = QHBoxLayout()
-        speed_row.addWidget(QLabel("倍速"))
+        info_row.addWidget(self.frame_lbl)
+        info_row.addStretch(1)
+        info_row.addWidget(QLabel("倍速"))
         self.speed_combo = QComboBox()
         for s in ("0.25x", "0.5x", "1x", "2x", "4x"):
             self.speed_combo.addItem(s)
         self.speed_combo.setCurrentText("1x")
         self.speed_combo.currentIndexChanged.connect(self._on_speed_changed)
-        speed_row.addWidget(self.speed_combo, 1)
-        side.addLayout(speed_row)
-
-        side.addWidget(QLabel("区间 (秒)"))
+        info_row.addWidget(self.speed_combo)
+        play_l.addLayout(info_row)
         range_row = QHBoxLayout()
+        range_row.addWidget(QLabel("区间(秒)"))
         self.sp_start = QDoubleSpinBox(); self.sp_start.setDecimals(3); self.sp_start.setEnabled(False)
         self.sp_end = QDoubleSpinBox(); self.sp_end.setDecimals(3); self.sp_end.setEnabled(False)
         self.sp_start.valueChanged.connect(self._on_range_changed)
@@ -546,7 +571,7 @@ class MainWindow(QMainWindow):
         range_row.addWidget(self.sp_start)
         range_row.addWidget(QLabel("–"))
         range_row.addWidget(self.sp_end)
-        side.addLayout(range_row)
+        play_l.addLayout(range_row)
         rbtn_row = QHBoxLayout()
         self.start_here_btn = QPushButton("起=当前"); self.start_here_btn.setEnabled(False)
         self.end_here_btn = QPushButton("止=当前"); self.end_here_btn.setEnabled(False)
@@ -554,18 +579,17 @@ class MainWindow(QMainWindow):
         self.end_here_btn.clicked.connect(lambda: self._set_range_here("end"))
         rbtn_row.addWidget(self.start_here_btn)
         rbtn_row.addWidget(self.end_here_btn)
-        side.addLayout(rbtn_row)
-        self.detect_btn = QPushButton("检测循环 (去重复帧)")
+        self.detect_btn = QPushButton("检测循环")
         self.detect_btn.setEnabled(False)
         self.detect_btn.clicked.connect(self._detect_loop)
-        side.addWidget(self.detect_btn)
+        rbtn_row.addWidget(self.detect_btn)
+        play_l.addLayout(rbtn_row)
         self.range_lbl = QLabel("")
         self.range_lbl.setStyleSheet("color: gray; font-size: 11px;")
-        side.addWidget(self.range_lbl)
+        play_l.addWidget(self.range_lbl)
+        side.addWidget(play_box)
 
-        side.addWidget(self._hline())
-
-        side.addWidget(QLabel("选区 (源像素)"))
+        sel_box, sel_l = self._group("选区 (源像素)")
         grid = QGridLayout()
         self.sp_x = self._spin()
         self.sp_y = self._spin()
@@ -575,29 +599,26 @@ class MainWindow(QMainWindow):
         grid.addWidget(QLabel("Y"), 0, 2); grid.addWidget(self.sp_y, 0, 3)
         grid.addWidget(QLabel("W"), 1, 0); grid.addWidget(self.sp_w, 1, 1)
         grid.addWidget(QLabel("H"), 1, 2); grid.addWidget(self.sp_h, 1, 3)
-        side.addLayout(grid)
+        sel_l.addLayout(grid)
         self.sp_x.valueChanged.connect(self._on_pos_spin)
         self.sp_y.valueChanged.connect(self._on_pos_spin)
         self.sp_w.valueChanged.connect(lambda _v: self._on_size_spin("w"))
         self.sp_h.valueChanged.connect(lambda _v: self._on_size_spin("h"))
-
-        self.lock_cb = QCheckBox("锁定尺寸 (只移动位置)")
+        opt_row = QHBoxLayout()
+        self.lock_cb = QCheckBox("锁定尺寸")
         self.lock_cb.toggled.connect(self._on_lock)
-        side.addWidget(self.lock_cb)
-
-        ratio_row = QHBoxLayout()
         self.ratio_cb = QCheckBox("锁定比例")
         self.ratio_cb.toggled.connect(self._on_lock_ratio)
         self.sp_rw = QSpinBox(); self.sp_rw.setRange(1, 100000); self.sp_rw.setValue(16)
         self.sp_rh = QSpinBox(); self.sp_rh.setRange(1, 100000); self.sp_rh.setValue(9)
         self.sp_rw.valueChanged.connect(self._on_ratio_changed)
         self.sp_rh.valueChanged.connect(self._on_ratio_changed)
-        ratio_row.addWidget(self.ratio_cb)
-        ratio_row.addWidget(self.sp_rw)
-        ratio_row.addWidget(QLabel(":"))
-        ratio_row.addWidget(self.sp_rh)
-        side.addLayout(ratio_row)
-
+        opt_row.addWidget(self.lock_cb)
+        opt_row.addWidget(self.ratio_cb)
+        opt_row.addWidget(self.sp_rw)
+        opt_row.addWidget(QLabel(":"))
+        opt_row.addWidget(self.sp_rh)
+        sel_l.addLayout(opt_row)
         preset = QHBoxLayout()
         preset.addWidget(QLabel("预设"))
         self.preset_w = self._spin(minimum=1, value=160)
@@ -605,15 +626,14 @@ class MainWindow(QMainWindow):
         apply_btn = QPushButton("应用 W×H")
         apply_btn.clicked.connect(self._apply_preset)
         preset.addWidget(self.preset_w); preset.addWidget(QLabel("x")); preset.addWidget(self.preset_h)
-        side.addLayout(preset)
-        side.addWidget(apply_btn)
-
+        preset.addWidget(apply_btn)
+        sel_l.addLayout(preset)
         self.black_cb = QCheckBox("预览: 选区外纯黑")
         self.black_cb.toggled.connect(self.canvas.set_black_outside)
-        side.addWidget(self.black_cb)
+        sel_l.addWidget(self.black_cb)
+        side.addWidget(sel_box)
 
-        side.addWidget(self._hline())
-        side.addWidget(QLabel("压缩像素 / 预览 (等比例)"))
+        comp_box, comp_l = self._group("压缩像素 / 预览 (等比例)")
         comp_row = QHBoxLayout()
         self.comp_cb = QCheckBox("压缩到")
         self.comp_cb.toggled.connect(self._on_comp_toggle)
@@ -626,25 +646,21 @@ class MainWindow(QMainWindow):
         comp_row.addWidget(QLabel("x"))
         comp_row.addWidget(self.sp_th)
         comp_row.addWidget(QLabel("px"))
-        side.addLayout(comp_row)
+        self.res_combo = QComboBox()
+        self.res_combo.addItems(["平滑", "锐利"])
+        self.res_combo.currentIndexChanged.connect(self._on_comp_changed)
+        comp_row.addWidget(self.res_combo)
+        comp_l.addLayout(comp_row)
         self.comp_hint = QLabel("填一个，另一个按选区比例自动")
         self.comp_hint.setStyleSheet("color: gray; font-size: 11px;")
-        side.addWidget(self.comp_hint)
-        res_row = QHBoxLayout()
-        res_row.addWidget(QLabel("缩放"))
-        self.res_combo = QComboBox()
-        self.res_combo.addItems(["平滑", "锐利(像素)"])
-        self.res_combo.currentIndexChanged.connect(self._on_comp_changed)
-        res_row.addWidget(self.res_combo, 1)
-        side.addLayout(res_row)
+        comp_l.addWidget(self.comp_hint)
         self.pixel_preview = PixelPreview()
-        side.addWidget(self.pixel_preview)
+        comp_l.addWidget(self.pixel_preview)
         self.pixel_lbl = QLabel("像素预览")
-        side.addWidget(self.pixel_lbl)
+        comp_l.addWidget(self.pixel_lbl)
+        side.addWidget(comp_box)
 
-        side.addWidget(self._hline())
-
-        side.addWidget(QLabel("导出"))
+        exp_box, exp_l = self._group("导出")
         out_row = QHBoxLayout()
         self.out_edit = QLineEdit()
         self.out_edit.setPlaceholderText("输出文件夹")
@@ -652,17 +668,15 @@ class MainWindow(QMainWindow):
         out_btn.setFixedWidth(32)
         out_btn.clicked.connect(self._pick_out)
         out_row.addWidget(self.out_edit, 1); out_row.addWidget(out_btn)
-        side.addLayout(out_row)
-
+        exp_l.addLayout(out_row)
         fmt_row = QHBoxLayout()
         fmt_row.addWidget(QLabel("格式"))
         self.fmt_combo = QComboBox()
         self.fmt_combo.addItems(["PNG", "JPG"])
         fmt_row.addWidget(self.fmt_combo, 1)
-        self.zip_cb = QCheckBox("同时打包 .zip")
+        self.zip_cb = QCheckBox("打包 .zip")
         fmt_row.addWidget(self.zip_cb)
-        side.addLayout(fmt_row)
-
+        exp_l.addLayout(fmt_row)
         step_row = QHBoxLayout()
         step_row.addWidget(QLabel("帧间隔"))
         self.sp_step = QSpinBox()
@@ -672,24 +686,28 @@ class MainWindow(QMainWindow):
         step_row.addWidget(self.sp_step)
         step_row.addWidget(QLabel("每 N 帧取 1"))
         step_row.addStretch(1)
-        side.addLayout(step_row)
+        exp_l.addLayout(step_row)
         self.count_lbl = QLabel("将导出: -")
-        side.addWidget(self.count_lbl)
-
+        exp_l.addWidget(self.count_lbl)
         self.export_btn = QPushButton("导出全部帧")
         self.export_btn.setEnabled(False)
         self.export_btn.clicked.connect(self._export)
-        side.addWidget(self.export_btn)
-
+        exp_l.addWidget(self.export_btn)
         self.progress = QProgressBar()
         self.progress.setVisible(False)
-        side.addWidget(self.progress)
-
+        exp_l.addWidget(self.progress)
         self.status_lbl = QLabel("")
         self.status_lbl.setWordWrap(True)
-        side.addWidget(self.status_lbl)
+        exp_l.addWidget(self.status_lbl)
+        side.addWidget(exp_box)
 
         side.addStretch(1)
+
+    def _group(self, title):
+        box = QGroupBox(title)
+        lay = QVBoxLayout(box)
+        lay.setSpacing(6)
+        return box, lay
 
     def _spin(self, minimum=0, value=0):
         sp = QSpinBox()
@@ -749,20 +767,17 @@ class MainWindow(QMainWindow):
             sp.setEnabled(True)
         for sp in (self.sp_start, self.sp_end):
             sp.blockSignals(True)
-            sp.setRange(0.0, round(duration, 2))
+            sp.setRange(0.0, round(duration, 3))
             sp.blockSignals(False)
         self.sp_start.setValue(0.0)
-        self.sp_end.setValue(round(duration, 2))
-        self._on_range_changed()
+        self.sp_end.setValue(round(duration, 3))
 
-        default_w = min(160, s.width)
-        default_h = min(50, s.height)
-        self.canvas.set_rect((s.width - default_w) // 2, (s.height - default_h) // 2,
-                             default_w, default_h)
+        self.canvas.set_rect(0, 0, s.width, s.height)
         stem = os.path.splitext(os.path.basename(self.path))[0]
         self.out_edit.setText(os.path.join(os.path.dirname(self.path), f"{stem}_crop"))
         self.frame_slider.setValue(0)
         self._on_range_changed()
+        self._show_frame(0)
 
     def _show_frame(self, idx):
         if not self.source:
@@ -778,12 +793,7 @@ class MainWindow(QMainWindow):
         self._refresh_pixel_preview()
 
     def _update_frame_label(self, idx):
-        a, b = self._start_frame(), self._end_frame()
-        if (a, b) != (0, self.source.count - 1):
-            pos = min(max(idx, a), b) - a + 1
-            self.frame_lbl.setText(f"{pos} / {b - a + 1}  (区间 · 帧 {idx})")
-        else:
-            self.frame_lbl.setText(f"{idx + 1} / {self.source.count}")
+        self.frame_lbl.setText(f"{idx + 1} / {self.source.count}")
 
     def _on_slider(self, v):
         if self._playing():
@@ -964,19 +974,16 @@ class MainWindow(QMainWindow):
         if not self.source:
             return
         a, b = self._start_frame(), self._end_frame()
-        self.range_lbl.setText(f"帧 {a}–{b} · 共 {b - a + 1} 帧")
-        cur = min(max(self.frame_slider.value(), a), b)
-        for w in (self.frame_slider, self.frame_spin):
-            w.blockSignals(True)
-            w.setRange(a, b)
-            w.setValue(cur)
-            w.blockSignals(False)
+        full = (a, b) == (0, self.source.count - 1)
+        self.range_lbl.setText(
+            ("整段 · 共 %d 帧" % self.source.count) if full
+            else f"区间: 帧 {a}–{b} · 共 {b - a + 1} 帧"
+        )
+        self.frame_slider.set_band(0, -1) if full else self.frame_slider.set_band(a, b)
         self._update_export_count()
         if self._playing():
             self._stop_playback()
             self._start_playback()
-        else:
-            self._show_frame(cur)
 
     def _on_speed_changed(self):
         if self._play_worker is not None:
