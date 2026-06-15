@@ -109,6 +109,18 @@ def test_export_range_and_step(tmp_path):
     assert saved == 4
 
 
+def test_find_loop_period():
+    from framecropper.loopdetect import find_loop_period
+
+    base = ((np.arange(20) * 12).reshape(20, 1) * np.ones((1, 4))).astype(np.int16)
+    sigs = np.vstack([base, base])
+    assert find_loop_period(sigs) == 20
+    noloop = ((np.arange(30) * 12).reshape(30, 1) * np.ones((1, 4))).astype(np.int16)
+    assert find_loop_period(noloop) is None
+    static = np.full((10, 4), 50, dtype=np.int16)
+    assert find_loop_period(static) == 1
+
+
 def test_iter_matches_count(tmp_path):
     gif = tmp_path / "clip2.gif"
     n, _, _ = _make_gif(str(gif), n=12)

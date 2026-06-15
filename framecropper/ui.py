@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from .exporter import export_frames, process_frame
 from .extractor import FrameSource
+from .loopdetect import collect_signatures, find_loop_period
 
 HANDLE_PX = 8
 MIN_SIZE = 1
@@ -387,6 +388,28 @@ class ExportWorker(QObject):
             self.error.emit(str(exc))
 
 
+class LoopDetectWorker(QObject):
+    progress = Signal(int, int)
+    finished = Signal(int, int)
+    error = Signal(str)
+
+    def __init__(self, path, count, fps):
+        super().__init__()
+        self.path = path
+        self.count = count
+        self.fps = fps
+
+    def run(self):
+        try:
+            src = FrameSource(self.path, count=self.count, fps=self.fps)
+            sigs = collect_signatures(src, progress=lambda d, t: self.progress.emit(d, t))
+            src.close()
+            period = find_loop_period(sigs)
+            self.finished.emit(period or 0, len(sigs))
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+
 class PlaybackWorker(QObject):
     frame_ready = Signal(int, object)
     finished = Signal()
@@ -516,8 +539,8 @@ class MainWindow(QMainWindow):
 
         side.addWidget(QLabel("区间 (秒)"))
         range_row = QHBoxLayout()
-        self.sp_start = QDoubleSpinBox(); self.sp_start.setDecimals(2); self.sp_start.setEnabled(False)
-        self.sp_end = QDoubleSpinBox(); self.sp_end.setDecimals(2); self.sp_end.setEnabled(False)
+        self.sp_start = QDoubleSpinBox(); self.sp_start.setDecimals(3); self.sp_start.setEnabled(False)
+        self.sp_end = QDoubleSpinBox(); self.sp_end.setDecimals(3); self.sp_end.setEnabled(False)
         self.sp_start.valueChanged.connect(self._on_range_changed)
         self.sp_end.valueChanged.connect(self._on_range_changed)
         range_row.addWidget(self.sp_start)
@@ -532,6 +555,10 @@ class MainWindow(QMainWindow):
         rbtn_row.addWidget(self.start_here_btn)
         rbtn_row.addWidget(self.end_here_btn)
         side.addLayout(rbtn_row)
+        self.detect_btn = QPushButton("检测循环 (去重复帧)")
+        self.detect_btn.setEnabled(False)
+        self.detect_btn.clicked.connect(self._detect_loop)
+        side.addWidget(self.detect_btn)
         self.range_lbl = QLabel("")
         self.range_lbl.setStyleSheet("color: gray; font-size: 11px;")
         side.addWidget(self.range_lbl)
@@ -717,7 +744,8 @@ class MainWindow(QMainWindow):
         self.play_btn.setEnabled(True)
 
         duration = s.count / self._pfps()
-        for sp in (self.sp_start, self.sp_end, self.start_here_btn, self.end_here_btn):
+        for sp in (self.sp_start, self.sp_end, self.start_here_btn, self.end_here_btn,
+                   self.detect_btn):
             sp.setEnabled(True)
         for sp in (self.sp_start, self.sp_end):
             sp.blockSignals(True)
@@ -897,8 +925,40 @@ class MainWindow(QMainWindow):
     def _set_range_here(self, which):
         if not self.source:
             return
-        sec = round(self.frame_slider.value() / self._pfps(), 2)
+        sec = round(self.frame_slider.value() / self._pfps(), 3)
         (self.sp_start if which == "start" else self.sp_end).setValue(sec)
+
+    def _detect_loop(self):
+        if not self.source:
+            return
+        self._set_busy(True)
+        self.progress.setVisible(True)
+        self.progress.setRange(0, max(1, self.source.count))
+        self.progress.setValue(0)
+        self.status_lbl.setText("检测循环中...")
+        self._thread = QThread()
+        self._worker = LoopDetectWorker(self.path, self.source.count, self.source.fps)
+        self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.run)
+        self._worker.progress.connect(self._on_progress)
+        self._worker.finished.connect(self._on_detect_done)
+        self._worker.error.connect(self._on_error)
+        self._worker.finished.connect(self._thread.quit)
+        self._worker.error.connect(self._thread.quit)
+        self._thread.start()
+
+    def _on_detect_done(self, period, n):
+        self._set_busy(False)
+        self.progress.setVisible(False)
+        if period and period < n:
+            self.sp_start.setValue(0.0)
+            self.sp_end.setValue(round((period - 1) / self._pfps(), 3))
+            reps = n / period
+            self.status_lbl.setText(
+                f"检测到循环周期 {period} 帧 (共 {n} 帧 ≈ {reps:.1f} 次),已限定到 0–{period - 1}"
+            )
+        else:
+            self.status_lbl.setText(f"未检测到重复循环 (共 {n} 帧)")
 
     def _on_range_changed(self):
         if not self.source:
@@ -1044,7 +1104,7 @@ class MainWindow(QMainWindow):
         if busy:
             self._stop_playback()
         for w in (self.open_btn, self.export_btn, self.frame_slider, self.frame_spin,
-                  self.play_btn):
+                  self.play_btn, self.detect_btn):
             w.setEnabled(not busy)
 
     def closeEvent(self, e):
