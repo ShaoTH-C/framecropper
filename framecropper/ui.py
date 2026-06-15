@@ -3,12 +3,13 @@ from __future__ import annotations
 import os
 
 import numpy as np
-from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QObject, QPoint, QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -357,7 +358,8 @@ class ExportWorker(QObject):
     finished = Signal(int, str)
     error = Signal(str)
 
-    def __init__(self, path, rect, out_dir, fmt, make_zip, step, target_size, resample):
+    def __init__(self, path, rect, out_dir, fmt, make_zip, step, target_size, resample,
+                 start, end):
         super().__init__()
         self.path = path
         self.rect = rect
@@ -367,6 +369,8 @@ class ExportWorker(QObject):
         self.step = step
         self.target_size = target_size
         self.resample = resample
+        self.start = start
+        self.end = end
 
     def run(self):
         try:
@@ -374,6 +378,7 @@ class ExportWorker(QObject):
             saved, zip_path = export_frames(
                 src, self.rect, self.out_dir, self.fmt, self.make_zip,
                 step=self.step, target_size=self.target_size, resample=self.resample,
+                start=self.start, end=self.end,
                 progress=lambda d, t: self.progress.emit(d, t),
             )
             src.close()
@@ -396,6 +401,8 @@ class MainWindow(QMainWindow):
         self._comp_driver = "w"
         self._play_timer = QTimer(self)
         self._play_timer.timeout.connect(self._advance_frame)
+        self._play_clock = QElapsedTimer()
+        self._play_anchor = 0
         self._build_ui()
 
     def _build_ui(self):
@@ -444,6 +451,38 @@ class MainWindow(QMainWindow):
         side.addLayout(nav)
         self.frame_lbl = QLabel("- / -")
         side.addWidget(self.frame_lbl)
+
+        speed_row = QHBoxLayout()
+        speed_row.addWidget(QLabel("倍速"))
+        self.speed_combo = QComboBox()
+        for s in ("0.25x", "0.5x", "1x", "2x", "4x"):
+            self.speed_combo.addItem(s)
+        self.speed_combo.setCurrentText("1x")
+        self.speed_combo.currentIndexChanged.connect(self._on_speed_changed)
+        speed_row.addWidget(self.speed_combo, 1)
+        side.addLayout(speed_row)
+
+        side.addWidget(QLabel("区间 (秒)"))
+        range_row = QHBoxLayout()
+        self.sp_start = QDoubleSpinBox(); self.sp_start.setDecimals(2); self.sp_start.setEnabled(False)
+        self.sp_end = QDoubleSpinBox(); self.sp_end.setDecimals(2); self.sp_end.setEnabled(False)
+        self.sp_start.valueChanged.connect(self._on_range_changed)
+        self.sp_end.valueChanged.connect(self._on_range_changed)
+        range_row.addWidget(self.sp_start)
+        range_row.addWidget(QLabel("–"))
+        range_row.addWidget(self.sp_end)
+        side.addLayout(range_row)
+        rbtn_row = QHBoxLayout()
+        self.start_here_btn = QPushButton("起=当前"); self.start_here_btn.setEnabled(False)
+        self.end_here_btn = QPushButton("止=当前"); self.end_here_btn.setEnabled(False)
+        self.start_here_btn.clicked.connect(lambda: self._set_range_here("start"))
+        self.end_here_btn.clicked.connect(lambda: self._set_range_here("end"))
+        rbtn_row.addWidget(self.start_here_btn)
+        rbtn_row.addWidget(self.end_here_btn)
+        side.addLayout(rbtn_row)
+        self.range_lbl = QLabel("")
+        self.range_lbl.setStyleSheet("color: gray; font-size: 11px;")
+        side.addWidget(self.range_lbl)
 
         side.addWidget(self._hline())
 
@@ -624,6 +663,17 @@ class MainWindow(QMainWindow):
         self.export_btn.setEnabled(True)
         self.play_btn.setEnabled(True)
 
+        duration = s.count / self._pfps()
+        for sp in (self.sp_start, self.sp_end, self.start_here_btn, self.end_here_btn):
+            sp.setEnabled(True)
+        for sp in (self.sp_start, self.sp_end):
+            sp.blockSignals(True)
+            sp.setRange(0.0, round(duration, 2))
+            sp.blockSignals(False)
+        self.sp_start.setValue(0.0)
+        self.sp_end.setValue(round(duration, 2))
+        self._on_range_changed()
+
         default_w = min(160, s.width)
         default_h = min(50, s.height)
         self.canvas.set_rect((s.width - default_w) // 2, (s.height - default_h) // 2,
@@ -712,8 +762,10 @@ class MainWindow(QMainWindow):
         import math
 
         step = max(1, self.sp_step.value())
-        out = math.ceil(self.source.count / step)
-        self.count_lbl.setText(f"将导出: {out} 张 (共 {self.source.count} 帧)")
+        a, b = self._start_frame(), self._end_frame()
+        nrange = b - a + 1
+        out = math.ceil(nrange / step)
+        self.count_lbl.setText(f"将导出: {out} 张 (区间 {nrange} 帧)")
 
     def _target_size(self):
         if self.comp_cb.isChecked():
@@ -761,6 +813,44 @@ class MainWindow(QMainWindow):
         else:
             self.pixel_lbl.setText("像素预览")
 
+    def _pfps(self):
+        f = self.source.fps if self.source else 0.0
+        return f if 0 < f <= 240 else 24.0
+
+    def _speed(self):
+        return float(self.speed_combo.currentText().rstrip("x"))
+
+    def _start_frame(self):
+        if not self.source:
+            return 0
+        return max(0, min(round(self.sp_start.value() * self._pfps()), self.source.count - 1))
+
+    def _end_frame(self):
+        if not self.source:
+            return 0
+        return max(self._start_frame(), min(round(self.sp_end.value() * self._pfps()),
+                                            self.source.count - 1))
+
+    def _set_range_here(self, which):
+        if not self.source:
+            return
+        sec = round(self.frame_slider.value() / self._pfps(), 2)
+        (self.sp_start if which == "start" else self.sp_end).setValue(sec)
+
+    def _on_range_changed(self):
+        a, b = self._start_frame(), self._end_frame()
+        self.range_lbl.setText(f"帧 {a}–{b} · 共 {b - a + 1} 帧")
+        self._update_export_count()
+
+    def _on_speed_changed(self):
+        if self._play_timer.isActive():
+            self._play_anchor = self.frame_slider.value()
+            self._play_clock.restart()
+            self._play_timer.start(self._play_interval())
+
+    def _play_interval(self):
+        return max(5, int(1000 / (self._pfps() * self._speed())))
+
     def _toggle_play(self):
         if self._play_timer.isActive():
             self._play_timer.stop()
@@ -768,17 +858,29 @@ class MainWindow(QMainWindow):
             return
         if not self.source:
             return
-        fps = self.source.fps if 1 <= self.source.fps <= 60 else 12
-        self._play_timer.start(max(1, int(1000 / fps)))
+        a, b = self._start_frame(), self._end_frame()
+        cur = self.frame_slider.value()
+        if cur < a or cur > b:
+            cur = a
+            self.frame_slider.setValue(cur)
+        self._play_anchor = cur
+        self._play_clock.start()
+        self._play_timer.start(self._play_interval())
         self.play_btn.setText("⏸")
 
     def _advance_frame(self):
         if not self.source:
             return
-        v = self.frame_slider.value() + 1
-        if v > self.frame_slider.maximum():
-            v = 0
-        self.frame_slider.setValue(v)
+        a, b = self._start_frame(), self._end_frame()
+        elapsed = self._play_clock.elapsed() / 1000.0
+        target = self._play_anchor + int(elapsed * self._pfps() * self._speed())
+        if target > b:
+            self._play_anchor = a
+            self._play_clock.restart()
+            target = a
+        target = max(a, target)
+        if target != self.frame_slider.value():
+            self.frame_slider.setValue(target)
 
     def _apply_preset(self):
         if not self.source:
@@ -809,16 +911,17 @@ class MainWindow(QMainWindow):
         step = max(1, self.sp_step.value())
         target = self._target_size()
         resample = self._resample()
+        a, b = self._start_frame(), self._end_frame()
 
         self._set_busy(True)
         self.progress.setVisible(True)
-        self.progress.setRange(0, max(1, math.ceil(self.source.count / step)))
+        self.progress.setRange(0, max(1, math.ceil((b - a + 1) / step)))
         self.progress.setValue(0)
         self.status_lbl.setText("导出中...")
 
         self._thread = QThread()
         self._worker = ExportWorker(self.path, rect, out_dir, fmt, make_zip, step,
-                                    target, resample)
+                                    target, resample, a, b)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)

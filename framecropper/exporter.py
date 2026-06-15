@@ -37,19 +37,25 @@ def process_frame(frame, rect, target_size=None, resample="smooth"):
 
 
 def export_frames(source, rect, out_dir, fmt="png", make_zip=False, step=1,
-                  target_size=None, resample="smooth", progress=None):
+                  target_size=None, resample="smooth", start=0, end=None, progress=None):
     from PIL import Image
 
     step = max(1, int(step))
+    start = max(0, int(start))
+    last = source.count - 1 if end is None else min(int(end), source.count - 1)
     os.makedirs(out_dir, exist_ok=True)
-    total = max(source.count, 1)
-    out_total = max((total + step - 1) // step, 1)
+    nrange = max(last - start + 1, 0)
+    out_total = max((nrange + step - 1) // step, 1)
     pad = max(4, len(str(out_total)))
     ext = "jpg" if fmt.lower() in ("jpg", "jpeg") else "png"
 
     saved = 0
     for i, frame in enumerate(source.iter_frames()):
-        if i % step != 0:
+        if i < start:
+            continue
+        if i > last:
+            break
+        if (i - start) % step != 0:
             continue
         out = process_frame(frame, rect, target_size, resample)
         if out.size == 0:

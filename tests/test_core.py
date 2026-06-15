@@ -87,6 +87,28 @@ def test_export_target_size(tmp_path):
     assert saved == n
 
 
+def test_export_range(tmp_path):
+    gif = tmp_path / "clip6.gif"
+    n, w, h = _make_gif(str(gif), n=10)
+    src = FrameSource(str(gif))
+    out = tmp_path / "rng"
+    saved, _ = export_frames(src, (0, 0, w, h), str(out), start=3, end=7)
+    src.close()
+    files = sorted(os.listdir(out))
+    assert saved == 5
+    assert files == [f"frame_000{i}.png" for i in range(1, 6)]
+
+
+def test_export_range_and_step(tmp_path):
+    gif = tmp_path / "clip7.gif"
+    n, w, h = _make_gif(str(gif), n=12)
+    src = FrameSource(str(gif))
+    out = tmp_path / "rs"
+    saved, _ = export_frames(src, (0, 0, w, h), str(out), start=2, end=11, step=3)
+    src.close()
+    assert saved == 4
+
+
 def test_iter_matches_count(tmp_path):
     gif = tmp_path / "clip2.gif"
     n, _, _ = _make_gif(str(gif), n=12)
