@@ -11,10 +11,12 @@ FORWARD_GRAB_MAX = 30
 
 
 class FrameSource:
-    def __init__(self, path: str):
+    def __init__(self, path: str, count=None, fps=None):
         if not os.path.isfile(path):
             raise FileNotFoundError(path)
         self.path = path
+        self._known_count = count
+        self._known_fps = fps
         ext = os.path.splitext(path)[1].lower()
         self.is_gif = ext in GIF_EXTS
         if self.is_gif:
@@ -47,7 +49,12 @@ class FrameSource:
         cv_count = int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
         cv_fps = float(self._cap.get(cv2.CAP_PROP_FPS) or 0.0)
         self._last_idx = -1
-        self.count, self.fps = self._reliable_count_fps(cv_count, cv_fps)
+        if self._known_count is not None:
+            self.count = int(self._known_count)
+            self.fps = float(self._known_fps) if self._known_fps else \
+                (cv_fps if 0 < cv_fps < 1000 else 24.0)
+        else:
+            self.count, self.fps = self._reliable_count_fps(cv_count, cv_fps)
 
     def _reliable_count_fps(self, cv_count, cv_fps):
         try:

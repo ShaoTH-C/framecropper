@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 
 import numpy as np
-from PySide6.QtCore import QElapsedTimer, QObject, QPoint, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QObject, QPoint, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -387,6 +387,58 @@ class ExportWorker(QObject):
             self.error.emit(str(exc))
 
 
+class PlaybackWorker(QObject):
+    frame_ready = Signal(int, object)
+    finished = Signal()
+
+    def __init__(self, path, start, end, rate, count, src_fps):
+        super().__init__()
+        self.path = path
+        self.start = start
+        self.end = end
+        self.rate = max(rate, 0.1)
+        self.count = count
+        self.src_fps = src_fps
+        self._running = True
+
+    def stop(self):
+        self._running = False
+
+    def run(self):
+        import time
+
+        try:
+            src = FrameSource(self.path, count=self.count, fps=self.src_fps)
+        except Exception:
+            self.finished.emit()
+            return
+        a, b = self.start, self.end
+        cur = a
+        self.frame_ready.emit(a, src.get_frame(a))
+        t0 = time.monotonic()
+        anchor = a
+        while self._running:
+            if b <= a:
+                time.sleep(0.05)
+                continue
+            now = time.monotonic()
+            target = anchor + int((now - t0) * self.rate)
+            if target > b:
+                anchor = a
+                t0 = now
+                cur = a
+                self.frame_ready.emit(a, src.get_frame(a))
+                continue
+            if target > cur:
+                cur = target
+                self.frame_ready.emit(cur, src.get_frame(cur))
+            due = t0 + (cur + 1 - anchor) / self.rate
+            s = due - time.monotonic()
+            time.sleep(min(s, 0.1) if s > 0 else 0)
+        src.close()
+        self.finished.emit()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -399,10 +451,8 @@ class MainWindow(QMainWindow):
         self._worker = None
         self._cur_frame = None
         self._comp_driver = "w"
-        self._play_timer = QTimer(self)
-        self._play_timer.timeout.connect(self._advance_frame)
-        self._play_clock = QElapsedTimer()
-        self._play_anchor = 0
+        self._play_thread = None
+        self._play_worker = None
         self._pp_clock = QElapsedTimer()
         self._pp_last_ms = 0
         self._build_ui()
@@ -640,6 +690,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "打开失败", str(exc))
             return
+        self._stop_playback()
         if self.source:
             self.source.close()
         self.source = src
@@ -682,8 +733,8 @@ class MainWindow(QMainWindow):
                              default_w, default_h)
         stem = os.path.splitext(os.path.basename(self.path))[0]
         self.out_edit.setText(os.path.join(os.path.dirname(self.path), f"{stem}_crop"))
-        self._update_export_count()
-        self._show_frame(0)
+        self.frame_slider.setValue(0)
+        self._on_range_changed()
 
     def _show_frame(self, idx):
         if not self.source:
@@ -695,16 +746,20 @@ class MainWindow(QMainWindow):
             return
         self.canvas.set_frame(arr)
         self._cur_frame = arr
-        self.frame_lbl.setText(f"{idx + 1} / {self.source.count}")
-        if self._play_timer.isActive():
-            now = self._pp_clock.elapsed()
-            if now - self._pp_last_ms >= 120:
-                self._pp_last_ms = now
-                self._refresh_pixel_preview()
+        self._update_frame_label(idx)
+        self._refresh_pixel_preview()
+
+    def _update_frame_label(self, idx):
+        a, b = self._start_frame(), self._end_frame()
+        if (a, b) != (0, self.source.count - 1):
+            pos = min(max(idx, a), b) - a + 1
+            self.frame_lbl.setText(f"{pos} / {b - a + 1}  (区间 · 帧 {idx})")
         else:
-            self._refresh_pixel_preview()
+            self.frame_lbl.setText(f"{idx + 1} / {self.source.count}")
 
     def _on_slider(self, v):
+        if self._playing():
+            self._stop_playback()
         if self.frame_spin.value() != v:
             self.frame_spin.blockSignals(True)
             self.frame_spin.setValue(v)
@@ -846,52 +901,77 @@ class MainWindow(QMainWindow):
         (self.sp_start if which == "start" else self.sp_end).setValue(sec)
 
     def _on_range_changed(self):
+        if not self.source:
+            return
         a, b = self._start_frame(), self._end_frame()
         self.range_lbl.setText(f"帧 {a}–{b} · 共 {b - a + 1} 帧")
+        cur = min(max(self.frame_slider.value(), a), b)
+        for w in (self.frame_slider, self.frame_spin):
+            w.blockSignals(True)
+            w.setRange(a, b)
+            w.setValue(cur)
+            w.blockSignals(False)
         self._update_export_count()
+        if self._playing():
+            self._stop_playback()
+            self._start_playback()
+        else:
+            self._show_frame(cur)
 
     def _on_speed_changed(self):
-        if self._play_timer.isActive():
-            self._play_anchor = self.frame_slider.value()
-            self._play_clock.restart()
-            self._play_timer.start(self._play_interval())
+        if self._play_worker is not None:
+            self._stop_playback()
+            self._start_playback()
 
-    def _play_interval(self):
-        return max(5, int(1000 / (self._pfps() * self._speed())))
+    def _playing(self):
+        return self._play_worker is not None
 
     def _toggle_play(self):
-        if self._play_timer.isActive():
-            self._play_timer.stop()
-            self.play_btn.setText("▶")
-            self._refresh_pixel_preview()
-            return
-        if not self.source:
-            return
+        if self._playing():
+            self._stop_playback()
+        elif self.source:
+            self._start_playback()
+
+    def _start_playback(self):
         a, b = self._start_frame(), self._end_frame()
-        cur = self.frame_slider.value()
-        if cur < a or cur > b:
-            cur = a
-            self.frame_slider.setValue(cur)
-        self._play_anchor = cur
-        self._play_clock.start()
         self._pp_clock.start()
         self._pp_last_ms = -1000
-        self._play_timer.start(self._play_interval())
+        rate = self._pfps() * self._speed()
+        self._play_thread = QThread()
+        self._play_worker = PlaybackWorker(self.path, a, b, rate,
+                                           self.source.count, self.source.fps)
+        self._play_worker.moveToThread(self._play_thread)
+        self._play_thread.started.connect(self._play_worker.run)
+        self._play_worker.frame_ready.connect(self._on_playback_frame)
+        self._play_worker.finished.connect(self._play_thread.quit)
+        self._play_thread.start()
         self.play_btn.setText("⏸")
 
-    def _advance_frame(self):
-        if not self.source:
+    def _stop_playback(self):
+        if self._play_worker is None:
             return
-        a, b = self._start_frame(), self._end_frame()
-        elapsed = self._play_clock.elapsed() / 1000.0
-        target = self._play_anchor + int(elapsed * self._pfps() * self._speed())
-        if target > b:
-            self._play_anchor = a
-            self._play_clock.restart()
-            target = a
-        target = max(a, target)
-        if target != self.frame_slider.value():
-            self.frame_slider.setValue(target)
+        self._play_worker.stop()
+        self._play_thread.quit()
+        self._play_thread.wait(2000)
+        self._play_worker = None
+        self._play_thread = None
+        self.play_btn.setText("▶")
+        self._refresh_pixel_preview()
+
+    def _on_playback_frame(self, index, arr):
+        self.canvas.set_frame(arr)
+        self._cur_frame = arr
+        self.frame_slider.blockSignals(True)
+        self.frame_spin.blockSignals(True)
+        self.frame_slider.setValue(index)
+        self.frame_spin.setValue(index)
+        self.frame_slider.blockSignals(False)
+        self.frame_spin.blockSignals(False)
+        self._update_frame_label(index)
+        now = self._pp_clock.elapsed()
+        if now - self._pp_last_ms >= 120:
+            self._pp_last_ms = now
+            self._refresh_pixel_preview()
 
     def _apply_preset(self):
         if not self.source:
@@ -961,15 +1041,14 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "导出失败", msg)
 
     def _set_busy(self, busy):
-        if busy and self._play_timer.isActive():
-            self._play_timer.stop()
-            self.play_btn.setText("▶")
+        if busy:
+            self._stop_playback()
         for w in (self.open_btn, self.export_btn, self.frame_slider, self.frame_spin,
                   self.play_btn):
             w.setEnabled(not busy)
 
     def closeEvent(self, e):
-        self._play_timer.stop()
+        self._stop_playback()
         if self.source:
             self.source.close()
         super().closeEvent(e)
