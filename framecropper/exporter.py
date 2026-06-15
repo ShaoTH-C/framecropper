@@ -37,8 +37,11 @@ def process_frame(frame, rect, target_size=None, resample="smooth"):
 
 
 def export_frames(source, rect, out_dir, fmt="png", make_zip=False, step=1,
-                  target_size=None, resample="smooth", start=0, end=None, progress=None):
+                  target_size=None, resample="smooth", start=0, end=None,
+                  dedup_thresh=None, progress=None):
     from PIL import Image
+
+    from .loopdetect import frame_signature, sig_diff
 
     step = max(1, int(step))
     start = max(0, int(start))
@@ -50,6 +53,8 @@ def export_frames(source, rect, out_dir, fmt="png", make_zip=False, step=1,
     ext = "jpg" if fmt.lower() in ("jpg", "jpeg") else "png"
 
     saved = 0
+    seen = 0
+    last_sig = None
     for i, frame in enumerate(source.iter_frames()):
         if i < start:
             continue
@@ -60,6 +65,14 @@ def export_frames(source, rect, out_dir, fmt="png", make_zip=False, step=1,
         out = process_frame(frame, rect, target_size, resample)
         if out.size == 0:
             continue
+        seen += 1
+        if dedup_thresh and dedup_thresh > 0:
+            sig = frame_signature(out)
+            if last_sig is not None and sig_diff(sig, last_sig) <= dedup_thresh:
+                if progress:
+                    progress(seen, out_total)
+                continue
+            last_sig = sig
         img = Image.fromarray(out)
         path = os.path.join(out_dir, f"frame_{saved + 1:0{pad}d}.{ext}")
         if ext == "jpg":
@@ -68,7 +81,7 @@ def export_frames(source, rect, out_dir, fmt="png", make_zip=False, step=1,
             img.save(path)
         saved += 1
         if progress:
-            progress(saved, out_total)
+            progress(seen, out_total)
 
     zip_path = None
     if make_zip:

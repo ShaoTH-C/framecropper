@@ -109,6 +109,18 @@ def test_export_range_and_step(tmp_path):
     assert saved == 4
 
 
+def test_export_dedup(tmp_path):
+    vals = [0, 0, 0, 0, 128, 128, 128, 255, 255, 255]
+    frames = [Image.fromarray(np.full((48, 64, 3), v, dtype=np.uint8)) for v in vals]
+    gif = tmp_path / "held.gif"
+    frames[0].save(gif, save_all=True, append_images=frames[1:], duration=100, loop=0)
+    src = FrameSource(str(gif))
+    out = tmp_path / "dd"
+    saved, _ = export_frames(src, (0, 0, 64, 48), str(out), dedup_thresh=5.0)
+    src.close()
+    assert saved == 3
+
+
 def test_find_loop_period():
     from framecropper.loopdetect import find_loop_period
 

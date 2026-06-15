@@ -361,7 +361,7 @@ class ExportWorker(QObject):
     error = Signal(str)
 
     def __init__(self, path, rect, out_dir, fmt, make_zip, step, target_size, resample,
-                 start, end):
+                 start, end, dedup_thresh):
         super().__init__()
         self.path = path
         self.rect = rect
@@ -373,6 +373,7 @@ class ExportWorker(QObject):
         self.resample = resample
         self.start = start
         self.end = end
+        self.dedup_thresh = dedup_thresh
 
     def run(self):
         try:
@@ -380,7 +381,7 @@ class ExportWorker(QObject):
             saved, zip_path = export_frames(
                 src, self.rect, self.out_dir, self.fmt, self.make_zip,
                 step=self.step, target_size=self.target_size, resample=self.resample,
-                start=self.start, end=self.end,
+                start=self.start, end=self.end, dedup_thresh=self.dedup_thresh,
                 progress=lambda d, t: self.progress.emit(d, t),
             )
             src.close()
@@ -679,6 +680,16 @@ class MainWindow(QMainWindow):
         step_row.addWidget(QLabel("每 N 帧取 1"))
         step_row.addStretch(1)
         exp_l.addLayout(step_row)
+        dedup_row = QHBoxLayout()
+        self.dedup_cb = QCheckBox("跳过相似帧")
+        self.dedup_cb.toggled.connect(self._update_export_count)
+        self.sp_dedup = QDoubleSpinBox()
+        self.sp_dedup.setDecimals(1); self.sp_dedup.setRange(0.1, 50.0); self.sp_dedup.setValue(1.0)
+        dedup_row.addWidget(self.dedup_cb)
+        dedup_row.addWidget(QLabel("阈值"))
+        dedup_row.addWidget(self.sp_dedup)
+        dedup_row.addStretch(1)
+        exp_l.addLayout(dedup_row)
         self.count_lbl = QLabel("将导出: -")
         exp_l.addWidget(self.count_lbl)
         self.export_btn = QPushButton("导出全部帧")
@@ -858,7 +869,10 @@ class MainWindow(QMainWindow):
         a, b = self._start_frame(), self._end_frame()
         nrange = b - a + 1
         out = math.ceil(nrange / step)
-        self.count_lbl.setText(f"将导出: {out} 张 (区间 {nrange} 帧)")
+        if self.dedup_cb.isChecked():
+            self.count_lbl.setText(f"将导出: ≤{out} 张 (跳过相似帧后,导出时确定)")
+        else:
+            self.count_lbl.setText(f"将导出: {out} 张 (区间 {nrange} 帧)")
 
     def _target_size(self):
         if self.comp_cb.isChecked():
@@ -952,15 +966,17 @@ class MainWindow(QMainWindow):
     def _on_detect_done(self, period, n):
         self._set_busy(False)
         self.progress.setVisible(False)
-        if period and period < n:
+        if period and 1 < period < n:
             self.sp_start.setValue(0.0)
             self.sp_end.setValue(round((period - 1) / self._pfps(), 3))
             reps = n / period
             self.status_lbl.setText(
                 f"检测到循环周期 {period} 帧 (共 {n} 帧 ≈ {reps:.1f} 次),已限定到 0–{period - 1}"
             )
+        elif period == 1:
+            self.status_lbl.setText(f"所有 {n} 帧几乎相同 (静止),未改动区间")
         else:
-            self.status_lbl.setText(f"未检测到重复循环 (共 {n} 帧)")
+            self.status_lbl.setText(f"未检测到精确循环 (共 {n} 帧;连续/单次动画,无完全重复)")
 
     def _on_range_changed(self):
         if not self.source:
@@ -1054,6 +1070,7 @@ class MainWindow(QMainWindow):
         target = self._target_size()
         resample = self._resample()
         a, b = self._start_frame(), self._end_frame()
+        dedup = self.sp_dedup.value() if self.dedup_cb.isChecked() else None
 
         self._set_busy(True)
         self.progress.setVisible(True)
@@ -1063,7 +1080,7 @@ class MainWindow(QMainWindow):
 
         self._thread = QThread()
         self._worker = ExportWorker(self.path, rect, out_dir, fmt, make_zip, step,
-                                    target, resample, a, b)
+                                    target, resample, a, b, dedup)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)
