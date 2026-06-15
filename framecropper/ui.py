@@ -568,9 +568,10 @@ class MainWindow(QMainWindow):
         self.sp_end = QDoubleSpinBox(); self.sp_end.setDecimals(3); self.sp_end.setEnabled(False)
         self.sp_start.valueChanged.connect(self._on_range_changed)
         self.sp_end.valueChanged.connect(self._on_range_changed)
-        range_row.addWidget(self.sp_start)
-        range_row.addWidget(QLabel("–"))
-        range_row.addWidget(self.sp_end)
+        dash = QLabel("–"); dash.setAlignment(Qt.AlignCenter); dash.setFixedWidth(12)
+        range_row.addWidget(self.sp_start, 1)
+        range_row.addWidget(dash)
+        range_row.addWidget(self.sp_end, 1)
         play_l.addLayout(range_row)
         rbtn_row = QHBoxLayout()
         self.start_here_btn = QPushButton("起=当前"); self.start_here_btn.setEnabled(False)
@@ -619,15 +620,6 @@ class MainWindow(QMainWindow):
         opt_row.addWidget(QLabel(":"))
         opt_row.addWidget(self.sp_rh)
         sel_l.addLayout(opt_row)
-        preset = QHBoxLayout()
-        preset.addWidget(QLabel("预设"))
-        self.preset_w = self._spin(minimum=1, value=160)
-        self.preset_h = self._spin(minimum=1, value=50)
-        apply_btn = QPushButton("应用 W×H")
-        apply_btn.clicked.connect(self._apply_preset)
-        preset.addWidget(self.preset_w); preset.addWidget(QLabel("x")); preset.addWidget(self.preset_h)
-        preset.addWidget(apply_btn)
-        sel_l.addLayout(preset)
         self.black_cb = QCheckBox("预览: 选区外纯黑")
         self.black_cb.toggled.connect(self.canvas.set_black_outside)
         sel_l.addWidget(self.black_cb)
@@ -1039,14 +1031,6 @@ class MainWindow(QMainWindow):
         if now - self._pp_last_ms >= 120:
             self._pp_last_ms = now
             self._refresh_pixel_preview()
-
-    def _apply_preset(self):
-        if not self.source:
-            return
-        w = min(self.preset_w.value(), self.source.width)
-        h = min(self.preset_h.value(), self.source.height)
-        x, y, _, _ = self.canvas.rect_ints()
-        self.canvas.set_rect(x, y, w, h)
 
     def _pick_out(self):
         start = self.out_edit.text() or (os.path.dirname(self.path) if self.path else "")
