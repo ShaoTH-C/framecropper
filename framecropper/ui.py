@@ -4,7 +4,7 @@ import os
 
 import numpy as np
 from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -31,6 +31,13 @@ from .extractor import FrameSource
 
 HANDLE_PX = 8
 MIN_SIZE = 1
+
+
+ICON_PATH = os.path.join(os.path.dirname(__file__), "..", "assets", "icon.ico")
+
+
+def app_icon() -> QIcon:
+    return QIcon(ICON_PATH) if os.path.isfile(ICON_PATH) else QIcon()
 
 
 def numpy_to_qpixmap(arr: np.ndarray) -> QPixmap:
@@ -379,6 +386,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("FrameCropper")
+        self.setWindowIcon(app_icon())
         self.resize(1100, 720)
         self.source: FrameSource | None = None
         self.path = None
@@ -856,7 +864,16 @@ class MainWindow(QMainWindow):
 def main():
     import sys
 
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FrameCropper")
+        except Exception:
+            pass
+
     app = QApplication(sys.argv)
+    app.setWindowIcon(app_icon())
     win = MainWindow()
     win.show()
     sys.exit(app.exec())
