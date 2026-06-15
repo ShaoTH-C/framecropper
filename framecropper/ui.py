@@ -45,7 +45,7 @@ def numpy_to_qpixmap(arr: np.ndarray) -> QPixmap:
     arr = np.ascontiguousarray(arr)
     h, w = arr.shape[:2]
     qimg = QImage(arr.data, w, h, 3 * w, QImage.Format_RGB888)
-    return QPixmap.fromImage(qimg.copy())
+    return QPixmap.fromImage(qimg)
 
 
 class ImageCanvas(QWidget):
@@ -403,6 +403,8 @@ class MainWindow(QMainWindow):
         self._play_timer.timeout.connect(self._advance_frame)
         self._play_clock = QElapsedTimer()
         self._play_anchor = 0
+        self._pp_clock = QElapsedTimer()
+        self._pp_last_ms = 0
         self._build_ui()
 
     def _build_ui(self):
@@ -694,7 +696,13 @@ class MainWindow(QMainWindow):
         self.canvas.set_frame(arr)
         self._cur_frame = arr
         self.frame_lbl.setText(f"{idx + 1} / {self.source.count}")
-        self._refresh_pixel_preview()
+        if self._play_timer.isActive():
+            now = self._pp_clock.elapsed()
+            if now - self._pp_last_ms >= 120:
+                self._pp_last_ms = now
+                self._refresh_pixel_preview()
+        else:
+            self._refresh_pixel_preview()
 
     def _on_slider(self, v):
         if self.frame_spin.value() != v:
@@ -855,6 +863,7 @@ class MainWindow(QMainWindow):
         if self._play_timer.isActive():
             self._play_timer.stop()
             self.play_btn.setText("▶")
+            self._refresh_pixel_preview()
             return
         if not self.source:
             return
@@ -865,6 +874,8 @@ class MainWindow(QMainWindow):
             self.frame_slider.setValue(cur)
         self._play_anchor = cur
         self._play_clock.start()
+        self._pp_clock.start()
+        self._pp_last_ms = -1000
         self._play_timer.start(self._play_interval())
         self.play_btn.setText("⏸")
 

@@ -7,6 +7,8 @@ import numpy as np
 VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".wmv", ".flv", ".mpg", ".mpeg"}
 GIF_EXTS = {".gif"}
 
+FORWARD_GRAB_MAX = 30
+
 
 class FrameSource:
     def __init__(self, path: str):
@@ -76,8 +78,12 @@ class FrameSource:
         if self.is_gif:
             return self._frames[index]
         cv2 = self._cv2
-        if index != self._last_idx + 1:
+        gap = index - self._last_idx
+        if gap <= 0 or gap > FORWARD_GRAB_MAX:
             self._cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+        else:
+            for _ in range(gap - 1):
+                self._cap.grab()
         ok, frame = self._cap.read()
         if not ok:
             self._cap.set(cv2.CAP_PROP_POS_FRAMES, index)
