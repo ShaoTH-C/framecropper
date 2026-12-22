@@ -244,6 +244,9 @@ def test_folder_problems(clip, tmp_path):
     assert e.value.key == "folder_is_file"
     assert exporter.explain(PermissionError(errno.EACCES, "no"), "x").key == "folder_denied"
     assert exporter.explain(FileNotFoundError(errno.ENOENT, "no"), "x").key == "folder_missing"
+    with pytest.raises(UserError) as e:
+        export_frames(clip, (0, 0, W, H), os.path.join(tmp_path, "a" * 300))
+    assert e.value.key == "folder_missing"
     assert exporter.explain(OSError(errno.EIO, "I/O error"), "x").key == "export_failed"
 
 

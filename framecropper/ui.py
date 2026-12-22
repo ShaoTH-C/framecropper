@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut
@@ -144,6 +145,7 @@ class MainWindow(QMainWindow):
         self._threads = []
         self._open_job = self._export_job = self._loop_job = self._thumb_job = None
         self._player = None
+        self._previewed = 0.0
         self._out_driver = "w"
         self._texts = []
         self._icons = []
@@ -155,7 +157,6 @@ class MainWindow(QMainWindow):
         self._enable()
 
         room = self.screen().availableGeometry()
-        self.setMinimumSize(900, 560)
         self.resize(min(1280, int(room.width() * 0.92)), min(820, int(room.height() * 0.9)))
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._retheme)
         self.setFocus()
@@ -504,7 +505,8 @@ class MainWindow(QMainWindow):
         self.folder_edit.textChanged.connect(self.folder_edit.setToolTip)
         self._t(self.folder_edit.setAccessibleName, "save_to")
         self.folder_btn = self._button(tip="choose_folder", icon="folder", action=self._choose_folder)
-        row.addWidget(self._label("save_to"))
+        self.save_lbl = self._label("save_to")
+        row.addWidget(self.save_lbl)
         row.addWidget(self.folder_edit, 1)
         row.addWidget(self.folder_btn)
         box.addLayout(row)
@@ -554,7 +556,7 @@ class MainWindow(QMainWindow):
         ready = self.source is not None and not busy
         self.open_btn.setEnabled(not busy)
         self.canvas.setEnabled(not busy)
-        for w in (self.transport, self.settings_page, self.folder_edit, self.folder_btn, self.export_btn):
+        for w in (self.transport, self.settings_page, self.save_lbl, self.folder_edit, self.folder_btn, self.export_btn):
             w.setEnabled(ready)
         self.export_btn.setVisible(self._export_job is None)
         resize, similar = self.resize_cb.isChecked(), self.similar_cb.isChecked()
@@ -642,9 +644,6 @@ class MainWindow(QMainWindow):
         if self.source:
             self.source.close()
         self.source = source
-        if source.truncated:
-            self.banner.tell("bad", ("file_cut", {"n": source.count}))
-
         for sp in (self.start_sp, self.end_sp):
             sp.blockSignals(True)
             sp.setRange(0, round(source.duration, 3))
@@ -667,6 +666,8 @@ class MainWindow(QMainWindow):
         self.folder_edit.setText(os.path.normpath(os.path.join(where, stem + "_crop")))
         self._refresh_facts()
         self._enable()
+        if source.truncated:
+            self.banner.tell("bad", ("file_cut", {"n": source.count}))
         self.canvas.setFocus()
 
         self._thumb_job = Job(lambda job: make_thumbs(source, job))
@@ -704,7 +705,10 @@ class MainWindow(QMainWindow):
         self.canvas.set_frame(arr)
         self.timeline.set_current(index)
         self._refresh_position()
-        self._refresh_output()
+        now = time.monotonic()
+        if not self._player or now - self._previewed > 0.1:
+            self._previewed = now
+            self._refresh_output()
 
     def _refresh_position(self):
         s = self.source
@@ -736,6 +740,7 @@ class MainWindow(QMainWindow):
             self._player.stop()
             self._player = None
             self._retheme_icons()
+            self._refresh_output()
 
     def _replay(self):
         if self._player:
@@ -752,12 +757,12 @@ class MainWindow(QMainWindow):
             self._stop_play()
             self.banner.tell("bad", message_of(exc))
 
-    def _forget_loop(self):
-        if self.banner.kind in ("ok", "info"):
+    def _clear_banner(self):
+        if self.banner.kind != "busy":
             self.banner.clear()
 
     def _set_range(self, first, last):
-        self._forget_loop()
+        self._clear_banner()
         self.first, self.last = first, last
         self.timeline.set_range(first, last)
         for sp, value in ((self.start_sp, self.source.times[first]), (self.end_sp, self.source.end_of(last))):
@@ -845,7 +850,7 @@ class MainWindow(QMainWindow):
             self.box_sp[key].setValue(value)
             self.box_sp[key].blockSignals(False)
         self._show_note(None)
-        self._forget_loop()
+        self._clear_banner()
         self._refresh_output()
 
     def _show_note(self, note):

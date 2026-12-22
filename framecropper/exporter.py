@@ -72,13 +72,14 @@ def free_folder(folder):
 
 
 def explain(exc, folder):
-    if exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) in (39, 112):
+    code = getattr(exc, "winerror", None)
+    if exc.errno == errno.ENOSPC or code in (39, 112):
         return UserError("disk_full")
     if isinstance(exc, PermissionError):
         return UserError("folder_denied", folder=folder)
     if isinstance(exc, (FileExistsError, NotADirectoryError)):
         return UserError("folder_is_file", folder=folder)
-    if isinstance(exc, FileNotFoundError):
+    if isinstance(exc, FileNotFoundError) or code in (123, 161, 206):  # bad name, bad path, too long
         return UserError("folder_missing", folder=folder)
     return UserError("export_failed", why=exc.strerror or str(exc))
 

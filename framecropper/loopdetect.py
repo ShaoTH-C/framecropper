@@ -25,7 +25,7 @@ def collect_signatures(source, rect=None, first=0, last=None, progress=None, sto
     last = source.count - 1 if last is None else last
     total = last - first + 1
     if total > MAX_FRAMES:
-        raise UserError("loop_too_long", most=MAX_FRAMES)
+        raise UserError("loop_too_long", most=f"{MAX_FRAMES:,}")
     sigs = []
     for frame in source.frames(first, last):
         if stopping and stopping():

@@ -8,7 +8,7 @@ from clips import gif, picture
 from PIL import Image
 from PySide6.QtCore import QPointF, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from framecropper import i18n, theme, ui
 from framecropper.canvas import dragged, fit, shaped
@@ -302,6 +302,27 @@ def test_both_languages(sample):
     assert sample.settings.value("language") == "zh"
     sample.lang_btn.click()
     assert sample.export_btn.text() == "Export 96 images"
+
+
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_nothing_is_cut_off_in_the_smallest_window(sample, lang):
+    if i18n.language() != lang:
+        sample.lang_btn.click()
+    sample.resize(100, 100)
+    app.processEvents()
+    assert sample.width() <= 1100
+    for b in sample.findChildren(QPushButton):
+        if b.isVisible() and b.text():
+            assert b.width() >= b.sizeHint().width(), b.text()
+
+
+def test_cut_off_gif_says_so(win, tmp_path):
+    path = gif(tmp_path / "half.gif", [picture(i) for i in range(12)])
+    path.write_bytes(path.read_bytes()[:path.stat().st_size // 2])
+    load(win, path)
+    assert win.banner.isVisible() and str(win.source.count) in win.banner.text.text()
+    win.box_sp["w"].setValue(40)
+    assert not win.banner.isVisible()
 
 
 def test_every_grip_stays_inside():

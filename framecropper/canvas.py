@@ -118,7 +118,10 @@ class Canvas(QWidget):
     def _box_on_screen(self):
         x, y, s = self._view()
         bx, by, bw, bh = self.box
-        return QRectF(x + bx * s, y + by * s, bw * s, bh * s)
+        dpr = self.devicePixelRatioF()
+        left, top, right, bottom = (round(v * dpr) / dpr for v in (
+            x + bx * s, y + by * s, x + (bx + bw) * s, y + (by + bh) * s))
+        return QRectF(QPointF(left, top), QPointF(right, bottom))
 
     def _in_frame(self, pos):
         x, y, s = self._view()
@@ -199,33 +202,28 @@ class Canvas(QWidget):
         hole.addRect(r)
         p.fillPath(rest.subtracted(hole), QColor(0, 0, 0, 255 if self.hide_rest else 125))
 
-        p.setBrush(Qt.NoBrush)
         if self._drag:
             p.setPen(QPen(QColor(255, 255, 255, 110), 1))
             for k in (1, 2):
                 p.drawLine(QPointF(r.left() + r.width() * k / 3, r.top()), QPointF(r.left() + r.width() * k / 3, r.bottom()))
                 p.drawLine(QPointF(r.left(), r.top() + r.height() * k / 3), QPointF(r.right(), r.top() + r.height() * k / 3))
-        pencil = QColor(theme.PENCIL)
-        p.setPen(QPen(QColor(0, 0, 0, 130), 3))
-        p.drawRect(r)
-        p.setPen(QPen(pencil, 1.5))
-        p.drawRect(r)
-        if not self.locked:
-            self._paint_corners(p, r, pencil)
+        self._paint_outline(p, r)
         self._paint_size(p, r)
 
-    def _paint_corners(self, p, r, pencil):
-        p.setRenderHint(QPainter.Antialiasing)
-        n = min(14.0, r.width() / 3, r.height() / 3)
-        lines = []
-        for cx, sx in ((r.left(), 1), (r.right(), -1)):
-            for cy, sy in ((r.top(), 1), (r.bottom(), -1)):
-                lines += [(QPointF(cx, cy), QPointF(cx + sx * n, cy)), (QPointF(cx, cy), QPointF(cx, cy + sy * n))]
-        for pen in (QPen(QColor(0, 0, 0, 120), 6), QPen(pencil, 4)):
-            pen.setCapStyle(Qt.SquareCap)
-            p.setPen(pen)
-            for a, b in lines:
-                p.drawLine(a, b)
+    def _paint_outline(self, p, r):
+        shadow, pencil = QColor(0, 0, 0, 120), QColor(theme.PENCIL)
+        for width, color in ((3, shadow), (2, pencil)):
+            outer, inner = QPainterPath(), QPainterPath()
+            outer.addRect(r.adjusted(-width, -width, width, width))
+            inner.addRect(r)
+            p.fillPath(outer.subtracted(inner), color)
+        if self.locked:
+            return
+        n, t = min(16.0, r.width() / 3 + 5, r.height() / 3 + 5), 5
+        for x, sx in ((r.left() - t, 1), (r.right() + t, -1)):
+            for y, sy in ((r.top() - t, 1), (r.bottom() + t, -1)):
+                p.fillRect(QRectF(QPointF(x, y), QPointF(x + sx * n, y + sy * t)).normalized(), pencil)
+                p.fillRect(QRectF(QPointF(x, y), QPointF(x + sx * t, y + sy * n)).normalized(), pencil)
 
     def _paint_size(self, p, r):
         text = f"{self.box[2]} × {self.box[3]}"
@@ -233,8 +231,9 @@ class Canvas(QWidget):
         f.setPixelSize(12)
         p.setFont(f)
         w = p.fontMetrics().horizontalAdvance(text) + 14
-        x = min(max(r.left(), 4), self.width() - w - 4)
-        y = r.top() - 28 if r.top() >= 32 else r.top() + 8
+        above = r.top() >= 34
+        x = min(max(r.left() - 2 if above else r.left() + 8, 4), self.width() - w - 4)
+        y = r.top() - 29 if above else r.top() + 8
         tag = QRectF(x, y, w, 20)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)

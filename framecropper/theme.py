@@ -76,7 +76,7 @@ QCheckBox::indicator:checked {{
 }}
 QCheckBox::indicator:focus {{ border: 2px solid {accent}; }}
 QCheckBox::indicator:disabled {{ border-color: {line}; background: {panel}; }}
-QProgressBar {{ background: {soft}; border: none; border-radius: 3px; min-height: 6px; max-height: 6px; }}
+QProgressBar {{ background: {line}; border: none; border-radius: 3px; min-height: 6px; max-height: 6px; }}
 QProgressBar::chunk {{ background: {accent}; border-radius: 3px; }}
 #notice {{ background: {soft}; border-radius: 6px; }}
 #notice[kind="ok"] {{ background: {ok_back}; }}
