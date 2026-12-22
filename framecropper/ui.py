@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+import sys
 
-import numpy as np
-from PySide6.QtCore import QElapsedTimer, QObject, QPoint, QRectF, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QSettings, QSize, QStandardPaths, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -13,7 +14,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -22,1121 +22,1042 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QSlider,
+    QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from .exporter import export_frames, process_frame
-from .extractor import FrameSource
+from . import i18n, theme
+from .canvas import Canvas, OutputPreview, fit, shaped
+from .errors import UserError
+from .exporter import existing_images, export_frames, free_folder, process_frame
+from .extractor import MEDIA_EXTS, FrameSource
+from .i18n import tr
+from .jobs import Job, Player
 from .loopdetect import collect_signatures, find_loop_period
+from .timeline import Timeline, make_thumbs
 
-HANDLE_PX = 8
-MIN_SIZE = 1
-
-
-ICON_PATH = os.path.join(os.path.dirname(__file__), "..", "assets", "icon.ico")
-
-
-def app_icon() -> QIcon:
-    return QIcon(ICON_PATH) if os.path.isfile(ICON_PATH) else QIcon()
+SAMPLE = os.path.join(theme.ASSETS, "windmill.mp4")
+SAMPLE_BOX = (236, 34, 200, 200)
+SHAPES = ((1, 1), (4, 3), (3, 2), (16, 9), (9, 16))
+SPEEDS = (0.25, 0.5, 1, 2, 4)
+SIMILAR = {"strict": 0.4, "normal": 1.0, "loose": 3.0}  # mean grey difference, 0-255
 
 
-def numpy_to_qpixmap(arr: np.ndarray) -> QPixmap:
-    arr = np.ascontiguousarray(arr)
-    h, w = arr.shape[:2]
-    qimg = QImage(arr.data, w, h, 3 * w, QImage.Format_RGB888)
-    return QPixmap.fromImage(qimg)
+def clock(seconds):
+    whole, ms = divmod(round(seconds * 1000), 1000)
+    minutes, s = divmod(whole, 60)
+    hours, m = divmod(minutes, 60)
+    return (f"{hours}:" if hours else "") + f"{m:02d}:{s:02d}.{ms:03d}"
 
 
-class ImageCanvas(QWidget):
-    rectChanged = Signal(int, int, int, int)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setMinimumSize(480, 320)
-        self.setMouseTracking(True)
-        self._pixmap: QPixmap | None = None
-        self._img_w = 0
-        self._img_h = 0
-        self._rect = QRectF()
-        self.locked = False
-        self.lock_ratio = False
-        self.ratio = 16 / 9
-        self.black_outside = False
-        self._scale = 1.0
-        self._off = QPoint(0, 0)
-        self._mode = None
-        self._press_img = (0.0, 0.0)
-        self._press_rect = QRectF()
-
-    def set_frame(self, arr: np.ndarray):
-        self._pixmap = numpy_to_qpixmap(arr)
-        self._img_h, self._img_w = arr.shape[:2]
-        self.update()
-
-    def set_image_size(self, w: int, h: int):
-        self._img_w, self._img_h = int(w), int(h)
-
-    def set_rect(self, x, y, w, h, emit=True):
-        r = self._clamp(QRectF(float(x), float(y), float(w), float(h)))
-        self._rect = r
-        if emit:
-            self._emit()
-        self.update()
-
-    def rect_ints(self):
-        r = self._rect
-        return int(round(r.x())), int(round(r.y())), int(round(r.width())), int(round(r.height()))
-
-    def set_locked(self, locked: bool):
-        self.locked = bool(locked)
-
-    def set_lock_ratio(self, on: bool):
-        self.lock_ratio = bool(on)
-
-    def set_ratio(self, r: float):
-        if r and r > 0:
-            self.ratio = float(r)
-
-    def set_black_outside(self, on: bool):
-        self.black_outside = bool(on)
-        self.update()
-
-    def _recompute_transform(self):
-        if self._img_w <= 0 or self._img_h <= 0:
-            self._scale = 1.0
-            self._off = QPoint(0, 0)
-            return
-        ww, wh = self.width(), self.height()
-        self._scale = min(ww / self._img_w, wh / self._img_h)
-        dw = self._img_w * self._scale
-        dh = self._img_h * self._scale
-        self._off = QPoint(int((ww - dw) / 2), int((wh - dh) / 2))
-
-    def _img_to_widget(self, ix, iy):
-        return QPoint(int(ix * self._scale + self._off.x()), int(iy * self._scale + self._off.y()))
-
-    def _widget_to_img(self, wx, wy):
-        if self._scale == 0:
-            return 0.0, 0.0
-        return (wx - self._off.x()) / self._scale, (wy - self._off.y()) / self._scale
-
-    def _clamp(self, r: QRectF) -> QRectF:
-        w = min(max(r.width(), MIN_SIZE), self._img_w)
-        h = min(max(r.height(), MIN_SIZE), self._img_h)
-        x = min(max(r.x(), 0), self._img_w - w)
-        y = min(max(r.y(), 0), self._img_h - h)
-        return QRectF(x, y, w, h)
-
-    def _emit(self):
-        x, y, w, h = self.rect_ints()
-        self.rectChanged.emit(x, y, w, h)
-
-    def _handle_at(self, pos: QPoint):
-        if self._rect.isEmpty():
-            return None
-        r = self._rect
-        cx = {"w": r.left(), "e": r.right(), "": r.center().x()}
-        cy = {"n": r.top(), "s": r.bottom(), "": r.center().y()}
-        names = ["nw", "n", "ne", "w", "e", "sw", "s", "se"]
-        for name in names:
-            hx = cx["w" if "w" in name else "e" if "e" in name else ""]
-            hy = cy["n" if "n" in name else "s" if "s" in name else ""]
-            wp = self._img_to_widget(hx, hy)
-            if abs(pos.x() - wp.x()) <= HANDLE_PX and abs(pos.y() - wp.y()) <= HANDLE_PX:
-                return name
-        tl = self._img_to_widget(r.left(), r.top())
-        br = self._img_to_widget(r.right(), r.bottom())
-        if tl.x() <= pos.x() <= br.x() and tl.y() <= pos.y() <= br.y():
-            return "move"
-        return None
-
-    def resizeEvent(self, e):
-        self._recompute_transform()
-        super().resizeEvent(e)
-
-    def mousePressEvent(self, e):
-        if self._img_w <= 0:
-            return
-        ix, iy = self._widget_to_img(e.position().x(), e.position().y())
-        self._press_img = (ix, iy)
-        self._press_rect = QRectF(self._rect)
-        handle = self._handle_at(e.position().toPoint())
-
-        if self.locked:
-            w, h = self._rect.width(), self._rect.height()
-            self._rect = self._clamp(QRectF(ix - w / 2, iy - h / 2, w, h))
-            self._mode = "move"
-            self._press_rect = QRectF(self._rect)
-            self._press_img = (ix, iy)
-            self._emit()
-            self.update()
-            return
-
-        if handle in (None,):
-            self._mode = "new"
-            self._rect = QRectF(ix, iy, MIN_SIZE, MIN_SIZE)
-        elif handle == "move":
-            self._mode = "move"
-        else:
-            self._mode = handle
-        self.update()
-
-    def mouseMoveEvent(self, e):
-        if self._img_w <= 0:
-            return
-        ix, iy = self._widget_to_img(e.position().x(), e.position().y())
-        if self._mode is None:
-            self.setCursor(self._cursor_for(self._handle_at(e.position().toPoint())))
-            return
-
-        if self._mode == "new":
-            ax, ay = self._press_img
-            if self.lock_ratio:
-                self._rect = self._ratio_from_anchor(ax, ay, ix, iy)
-            else:
-                self._rect = self._clamp(QRectF(min(ax, ix), min(ay, iy), abs(ix - ax), abs(iy - ay)))
-        elif self._mode == "move":
-            dx = ix - self._press_img[0]
-            dy = iy - self._press_img[1]
-            r = QRectF(self._press_rect)
-            r.moveTo(r.x() + dx, r.y() + dy)
-            self._rect = self._clamp(r)
-        elif self.lock_ratio:
-            self._rect = self._resize_ratio(self._press_rect, self._mode, ix, iy)
-        else:
-            self._rect = self._clamp(self._resize(self._press_rect, self._mode, ix, iy))
-        self._emit()
-        self.update()
-
-    def mouseReleaseEvent(self, e):
-        self._mode = None
-
-    def _resize(self, base: QRectF, handle: str, ix, iy) -> QRectF:
-        left, top, right, bottom = base.left(), base.top(), base.right(), base.bottom()
-        if "n" in handle:
-            top = iy
-        if "s" in handle:
-            bottom = iy
-        if "w" in handle:
-            left = ix
-        if "e" in handle:
-            right = ix
-        if right < left:
-            left, right = right, left
-        if bottom < top:
-            top, bottom = bottom, top
-        return QRectF(left, top, right - left, bottom - top)
-
-    def _ratio_from_anchor(self, ax, ay, ix, iy) -> QRectF:
-        r = self.ratio
-        dirx = 1 if ix >= ax else -1
-        diry = 1 if iy >= ay else -1
-        max_w = (self._img_w - ax) if dirx > 0 else ax
-        max_h = (self._img_h - ay) if diry > 0 else ay
-        w = min(abs(ix - ax), max_w, max_h * r)
-        w = max(w, MIN_SIZE)
-        h = w / r
-        left = ax if dirx > 0 else ax - w
-        top = ay if diry > 0 else ay - h
-        return QRectF(left, top, w, h)
-
-    def _resize_ratio(self, base: QRectF, handle: str, ix, iy) -> QRectF:
-        r = self.ratio
-        ax = base.left() if ("e" in handle or handle in ("n", "s")) else base.right()
-        ay = base.top() if ("s" in handle or handle in ("e", "w")) else base.bottom()
-        if handle in ("n", "s"):
-            w = abs(iy - ay) * r
-        else:
-            w = abs(ix - ax)
-        dirx = -1 if "w" in handle else 1
-        diry = -1 if "n" in handle else 1
-        max_w = (self._img_w - ax) if dirx > 0 else ax
-        max_h = (self._img_h - ay) if diry > 0 else ay
-        w = min(w, max_w, max_h * r)
-        w = max(w, MIN_SIZE)
-        h = w / r
-        left = ax if dirx > 0 else ax - w
-        top = ay if diry > 0 else ay - h
-        return QRectF(left, top, w, h)
-
-    def _cursor_for(self, handle):
-        m = {
-            "nw": Qt.SizeFDiagCursor, "se": Qt.SizeFDiagCursor,
-            "ne": Qt.SizeBDiagCursor, "sw": Qt.SizeBDiagCursor,
-            "n": Qt.SizeVerCursor, "s": Qt.SizeVerCursor,
-            "w": Qt.SizeHorCursor, "e": Qt.SizeHorCursor,
-            "move": Qt.SizeAllCursor,
-        }
-        if self.locked:
-            return Qt.SizeAllCursor if handle else Qt.CrossCursor
-        return m.get(handle, Qt.CrossCursor)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor(0, 0, 0) if self.black_outside else QColor(30, 30, 30))
-        self._recompute_transform()
-        if self._pixmap is None:
-            p.setPen(QColor(160, 160, 160))
-            p.drawText(self.rect(), Qt.AlignCenter, "打开一个视频或 GIF 开始")
-            return
-        target = QRectF(
-            self._off.x(), self._off.y(),
-            self._img_w * self._scale, self._img_h * self._scale,
-        )
-        p.drawPixmap(target, self._pixmap, QRectF(self._pixmap.rect()))
-
-        if self._rect.isEmpty():
-            return
-        tl = self._img_to_widget(self._rect.left(), self._rect.top())
-        br = self._img_to_widget(self._rect.right(), self._rect.bottom())
-        wrect = QRectF(tl.x(), tl.y(), br.x() - tl.x(), br.y() - tl.y())
-        p.setBrush(QColor(0, 0, 0, 255 if self.black_outside else 110))
-        p.setPen(Qt.NoPen)
-        p.drawRect(QRectF(target.left(), target.top(), target.width(), wrect.top() - target.top()))
-        p.drawRect(QRectF(target.left(), wrect.bottom(), target.width(), target.bottom() - wrect.bottom()))
-        p.drawRect(QRectF(target.left(), wrect.top(), wrect.left() - target.left(), wrect.height()))
-        p.drawRect(QRectF(wrect.right(), wrect.top(), target.right() - wrect.right(), wrect.height()))
-
-        p.setBrush(Qt.NoBrush)
-        pen = QPen(QColor(0, 200, 255), 1.5)
-        p.setPen(pen)
-        p.drawRect(wrect)
-
-        if not self.locked:
-            p.setBrush(QColor(0, 200, 255))
-            p.setPen(Qt.NoPen)
-            for hx, hy in self._handle_points():
-                p.drawRect(QRectF(hx - HANDLE_PX / 2, hy - HANDLE_PX / 2, HANDLE_PX, HANDLE_PX))
-
-        x, y, w, h = self.rect_ints()
-        label = f"{w}x{h}  @({x},{y})"
-        p.setPen(QColor(255, 255, 0))
-        p.drawText(int(wrect.left()), int(max(wrect.top() - 6, 12)), label)
-
-    def _handle_points(self):
-        r = self._rect
-        xs = {"w": r.left(), "c": r.center().x(), "e": r.right()}
-        ys = {"n": r.top(), "c": r.center().y(), "s": r.bottom()}
-        pts = []
-        for name in ["nw", "n", "ne", "w", "e", "sw", "s", "se"]:
-            hx = xs["w" if "w" in name else "e" if "e" in name else "c"]
-            hy = ys["n" if "n" in name else "s" if "s" in name else "c"]
-            wp = self._img_to_widget(hx, hy)
-            pts.append((wp.x(), wp.y()))
-        return pts
+def file_size(n):
+    for unit in ("KB", "MB", "GB"):
+        n /= 1000
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} {unit}" if n >= 10 else f"{n:.1f} {unit}"
 
 
-class PixelPreview(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setMinimumSize(220, 130)
-        self._pix: QPixmap | None = None
-
-    def set_image(self, arr):
-        self._pix = numpy_to_qpixmap(arr) if (arr is not None and arr.size) else None
-        self.update()
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor(18, 18, 18))
-        if self._pix is None:
-            p.setPen(QColor(120, 120, 120))
-            p.drawText(self.rect(), Qt.AlignCenter, "像素预览")
-            return
-        iw, ih = self._pix.width(), self._pix.height()
-        s = min(self.width() / iw, self.height() / ih)
-        dw, dh = iw * s, ih * s
-        x = (self.width() - dw) / 2
-        y = (self.height() - dh) / 2
-        p.setRenderHint(QPainter.SmoothPixmapTransform, False)
-        p.drawPixmap(QRectF(x, y, dw, dh), self._pix, QRectF(self._pix.rect()))
+def message_of(exc):
+    if isinstance(exc, UserError):
+        info = {k: file_size(v) if k in ("need", "free") else v for k, v in exc.info.items()}
+        return exc.key, info
+    return "unexpected", {"why": str(exc) or type(exc).__name__}
 
 
-class ExportWorker(QObject):
-    progress = Signal(int, int)
-    finished = Signal(int, str)
-    error = Signal(str)
-
-    def __init__(self, path, rect, out_dir, fmt, make_zip, step, target_size, resample,
-                 start, end, dedup_thresh):
+class Notice(QFrame):
+    def __init__(self):
         super().__init__()
-        self.path = path
-        self.rect = rect
-        self.out_dir = out_dir
-        self.fmt = fmt
-        self.make_zip = make_zip
-        self.step = step
-        self.target_size = target_size
-        self.resample = resample
-        self.start = start
-        self.end = end
-        self.dedup_thresh = dedup_thresh
+        self.setObjectName("notice")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(12, 10, 12, 10)
+        box.setSpacing(8)
+        self.lead, self.text = QLabel(), QLabel()
+        self.lead.setProperty("role", "lead")
+        for lbl in (self.lead, self.text):
+            lbl.setWordWrap(True)
+            lbl.setTextFormat(Qt.PlainText)
+            box.addWidget(lbl)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        box.addWidget(self.bar)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.buttons = [QPushButton(), QPushButton()]
+        for n, b in enumerate(self.buttons):
+            b.clicked.connect(self._first if n == 0 else self._second)
+            row.addWidget(b)
+        row.addStretch(1)
+        box.addLayout(row)
+        self.clear()
 
-    def run(self):
-        try:
-            src = FrameSource(self.path)
-            saved, zip_path = export_frames(
-                src, self.rect, self.out_dir, self.fmt, self.make_zip,
-                step=self.step, target_size=self.target_size, resample=self.resample,
-                start=self.start, end=self.end, dedup_thresh=self.dedup_thresh,
-                progress=lambda d, t: self.progress.emit(d, t),
-            )
-            src.close()
-            self.finished.emit(saved, zip_path or "")
-        except Exception as exc:
-            self.error.emit(str(exc))
+    def _first(self):
+        self._actions[0][1]()
 
+    def _second(self):
+        self._actions[1][1]()
 
-class RangeSlider(QSlider):
-    def __init__(self, parent=None):
-        super().__init__(Qt.Horizontal, parent)
-        self._lo = 0
-        self._hi = -1
+    def clear(self):
+        self._lead = self._msg = None
+        self._actions = ()
+        self.kind = None
+        self.hide()
 
-    def set_band(self, lo, hi):
-        self._lo, self._hi = lo, hi
-        self.update()
+    def tell(self, kind, msg, lead=None, actions=(), progress=False):
+        self.kind, self._msg, self._lead, self._actions = kind, msg, lead, actions
+        self.bar.setVisible(progress)
+        self.bar.setRange(0, 0)
+        self.setProperty("kind", kind)
+        for w in (self, self.lead, self.text):
+            w.style().unpolish(w)
+            w.style().polish(w)
+        self.retranslate()
+        self.show()
 
-    def paintEvent(self, e):
-        super().paintEvent(e)
-        span = self.maximum() - self.minimum()
-        if self._hi <= self._lo or span <= 0:
-            return
-        m = 7
-        usable = max(self.width() - 2 * m, 1)
-        x0 = m + (self._lo - self.minimum()) / span * usable
-        x1 = m + (self._hi - self.minimum()) / span * usable
-        p = QPainter(self)
-        y = self.height() / 2
-        p.fillRect(QRectF(x0, y - 2, x1 - x0, 4), QColor(0, 200, 255, 150))
+    def advance(self, done, total, msg=None):
+        self.bar.setRange(0, total)
+        self.bar.setValue(done)
+        if msg:
+            self._msg = msg
+            self.text.setText(tr(msg[0], **msg[1]))
 
-
-class LoopDetectWorker(QObject):
-    progress = Signal(int, int)
-    finished = Signal(int, int)
-    error = Signal(str)
-
-    def __init__(self, path, count, fps):
-        super().__init__()
-        self.path = path
-        self.count = count
-        self.fps = fps
-
-    def run(self):
-        try:
-            src = FrameSource(self.path, count=self.count, fps=self.fps)
-            sigs = collect_signatures(src, progress=lambda d, t: self.progress.emit(d, t))
-            src.close()
-            period = find_loop_period(sigs)
-            self.finished.emit(period or 0, len(sigs))
-        except Exception as exc:
-            self.error.emit(str(exc))
-
-
-class PlaybackWorker(QObject):
-    frame_ready = Signal(int, object)
-    finished = Signal()
-
-    def __init__(self, path, start, end, rate, count, src_fps):
-        super().__init__()
-        self.path = path
-        self.start = start
-        self.end = end
-        self.rate = max(rate, 0.1)
-        self.count = count
-        self.src_fps = src_fps
-        self._running = True
-
-    def stop(self):
-        self._running = False
-
-    def run(self):
-        import time
-
-        try:
-            src = FrameSource(self.path, count=self.count, fps=self.src_fps)
-        except Exception:
-            self.finished.emit()
-            return
-        a, b = self.start, self.end
-        cur = a
-        self.frame_ready.emit(a, src.get_frame(a))
-        t0 = time.monotonic()
-        anchor = a
-        while self._running:
-            if b <= a:
-                time.sleep(0.05)
-                continue
-            now = time.monotonic()
-            target = anchor + int((now - t0) * self.rate)
-            if target > b:
-                anchor = a
-                t0 = now
-                cur = a
-                self.frame_ready.emit(a, src.get_frame(a))
-                continue
-            if target > cur:
-                cur = target
-                self.frame_ready.emit(cur, src.get_frame(cur))
-            due = t0 + (cur + 1 - anchor) / self.rate
-            s = due - time.monotonic()
-            time.sleep(min(s, 0.1) if s > 0 else 0)
-        src.close()
-        self.finished.emit()
+    def retranslate(self):
+        for lbl, msg in ((self.lead, self._lead), (self.text, self._msg)):
+            lbl.setVisible(msg is not None)
+            lbl.setText(tr(msg[0], **msg[1]) if msg else "")
+        for n, b in enumerate(self.buttons):
+            b.setVisible(n < len(self._actions))
+            if n < len(self._actions):
+                b.setText(tr(self._actions[n][0]))
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__()
+        self.settings = settings or QSettings(QSettings.IniFormat, QSettings.UserScope, "FrameCropper", "FrameCropper")
+        i18n.set_language(self.settings.value("language") or i18n.system_language())
+        self.source = None
+        self.first = self.last = self.current = 0
+        self._frame = None
+        self._threads = []
+        self._open_job = self._export_job = self._loop_job = self._thumb_job = None
+        self._player = None
+        self._out_driver = "w"
+        self._texts = []
+        self._icons = []
+
         self.setWindowTitle("FrameCropper")
-        self.setWindowIcon(app_icon())
-        self.resize(1280, 860)
-        self.source: FrameSource | None = None
-        self.path = None
-        self._thread = None
-        self._worker = None
-        self._cur_frame = None
-        self._comp_driver = "w"
-        self._play_thread = None
-        self._play_worker = None
-        self._pp_clock = QElapsedTimer()
-        self._pp_last_ms = 0
-        self._build_ui()
+        self.setAcceptDrops(True)
+        self._build()
+        self._retranslate()
+        self._enable()
 
-    def _build_ui(self):
-        central = QWidget()
-        self.setCentralWidget(central)
-        root = QHBoxLayout(central)
+        room = self.screen().availableGeometry()
+        self.setMinimumSize(900, 560)
+        self.resize(min(1280, int(room.width() * 0.92)), min(820, int(room.height() * 0.9)))
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._retheme)
+        self.setFocus()
 
-        self.canvas = ImageCanvas()
-        self.canvas.rectChanged.connect(self._on_canvas_rect)
-        root.addWidget(self.canvas, 1)
+    def _t(self, setter, key):
+        self._texts.append((setter, key))
 
-        side_host = QWidget()
-        side = QVBoxLayout(side_host)
-        side.setSpacing(8)
+    def _label(self, key, role=None):
+        lbl = QLabel()
+        if role:
+            lbl.setProperty("role", role)
+        self._t(lbl.setText, key)
+        return lbl
+
+    def _button(self, key=None, action=None, tip=None, icon=None, plain=False):
+        b = QPushButton()
+        b.setAutoDefault(False)
+        if key:
+            self._t(b.setText, key)
+        if tip:
+            self._t(b.setToolTip, tip)
+            self._t(b.setAccessibleName, tip)
+        if icon:
+            b.setIconSize(QSize(20, 20))
+            b.setFixedWidth(36)
+            b.setStyleSheet("padding: 0;")
+            self._icons.append((b, icon))
+        if plain:
+            b.setProperty("plain", True)
+        if action:
+            b.clicked.connect(action)
+        return b
+
+    def _number(self, low, high, value, name, changed=None, decimals=0):
+        sp = QDoubleSpinBox() if decimals else QSpinBox()
+        if decimals:
+            sp.setDecimals(decimals)
+        sp.setRange(low, high)
+        sp.setValue(value)
+        sp.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        sp.setKeyboardTracking(False)
+        sp.setMinimumWidth(56)
+        self._t(sp.setAccessibleName, name)
+        if changed:
+            sp.valueChanged.connect(changed)
+        return sp
+
+    def _build(self):
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        page = QVBoxLayout(root)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(0)
+        page.addWidget(self._build_bar())
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        page.addLayout(body, 1)
+
+        left = QVBoxLayout()
+        left.setContentsMargins(16, 16, 16, 14)
+        left.setSpacing(12)
+        self.banner = Notice()
+        left.addWidget(self.banner)
+        self.stage = QStackedWidget()
+        self.stage.addWidget(self._build_empty())
+        self.canvas = Canvas()
+        self.canvas.boxChanged.connect(self._box_changed)
+        self.stage.addWidget(self.canvas)
+        left.addWidget(self.stage, 1)
+        left.addWidget(self._build_transport())
+        body.addLayout(left, 1)
+        body.addWidget(self._build_side())
+
+        for keys, action in ((QKeySequence.Open, self._choose_file), ("Ctrl+E", self._export)):
+            QShortcut(QKeySequence(keys), self, action)
+
+    def _build_bar(self):
+        bar = QWidget()
+        bar.setObjectName("bar")
+        bar.setAttribute(Qt.WA_StyledBackground)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(16, 9, 12, 9)
+        row.setSpacing(14)
+        self.open_btn = self._button("open", self._choose_file, "open_tip")
+        self.name_lbl = QLabel("FrameCropper")
+        self.name_lbl.setProperty("role", "name")
+        self.name_lbl.setTextFormat(Qt.PlainText)
+        self.name_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.facts_lbl = QLabel()
+        self.facts_lbl.setProperty("role", "muted")
+        self.lang_btn = self._button("other_language", self._switch_language, plain=True)
+        row.addWidget(self.open_btn)
+        row.addWidget(self.name_lbl, 1)
+        row.addWidget(self.facts_lbl)
+        row.addWidget(self.lang_btn)
+        return bar
+
+    def _build_empty(self):
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setSpacing(0)
+        box.addStretch(3)
+        art = QLabel()
+        art.setPixmap(QIcon(os.path.join(theme.ASSETS, "icon.ico")).pixmap(QSize(72, 72)))
+        title = self._label("empty_title", "title")
+        types = self._label("empty_types", "muted")
+        for w, gap in ((art, 18), (title, 6), (types, 22)):
+            w.setAlignment(Qt.AlignHCenter)
+            box.addWidget(w)
+            box.addSpacing(gap)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.choose_btn = self._button("choose_file", self._choose_file)
+        self.choose_btn.setProperty("primary", True)
+        self.sample_btn = self._button("sample", self._open_sample)
+        self.sample_btn.setMinimumHeight(40)
+        row.addStretch(1)
+        row.addWidget(self.choose_btn)
+        row.addWidget(self.sample_btn)
+        row.addStretch(1)
+        box.addLayout(row)
+        box.addStretch(4)
+        return page
+
+    def _build_transport(self):
+        self.transport = QWidget()
+        box = QVBoxLayout(self.transport)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.prev_btn = self._button(tip="previous", icon="previous", action=lambda: self._go(self.current - 1))
+        self.play_btn = self._button(tip="play", icon="play", action=self._toggle_play)
+        self.next_btn = self._button(tip="next", icon="next", action=lambda: self._go(self.current + 1))
+        self.clock_lbl = QLabel()
+        self.clock_lbl.setProperty("role", "clock")
+        self.frame_lbl = QLabel()
+        self.frame_lbl.setProperty("role", "muted")
+        self.speed_box = QComboBox()
+        for s in SPEEDS:
+            self.speed_box.addItem(f"{s}×", s)
+        self.speed_box.setCurrentIndex(SPEEDS.index(1))
+        self.speed_box.currentIndexChanged.connect(self._replay)
+        self._t(self.speed_box.setToolTip, "speed")
+        self._t(self.speed_box.setAccessibleName, "speed")
+        for w in (self.prev_btn, self.play_btn, self.next_btn):
+            row.addWidget(w)
+        row.addSpacing(8)
+        row.addWidget(self.clock_lbl)
+        row.addSpacing(8)
+        row.addWidget(self.frame_lbl)
+        row.addStretch(1)
+        row.addWidget(self.speed_box)
+        box.addLayout(row)
+
+        self.timeline = Timeline()
+        self.timeline.seek.connect(self._go)
+        self.timeline.rangeChanged.connect(self._range_dragged)
+        box.addWidget(self.timeline)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.start_sp = self._number(0, 0, 0, "start_tip", self._range_typed, 3)
+        self.end_sp = self._number(0, 0, 0, "end_tip", self._range_typed, 3)
+        for sp in (self.start_sp, self.end_sp):
+            sp.setFixedWidth(88)
+        self.count_lbl = QLabel()
+        self.count_lbl.setProperty("role", "muted")
+        self.start_btn = self._button("start_here", self._start_here, "start_tip")
+        self.end_btn = self._button("end_here", self._end_here, "end_tip")
+        self.whole_btn = self._button("whole", self._whole_range)
+        self.loop_btn = self._button("loop", self._find_loop, "loop_tip")
+        row.addWidget(self._label("range"))
+        row.addWidget(self.start_sp)
+        row.addWidget(self._label("to"))
+        row.addWidget(self.end_sp)
+        row.addWidget(self._label("seconds"))
+        row.addWidget(self.count_lbl, 1)
+        for b in (self.start_btn, self.end_btn, self.whole_btn, self.loop_btn):
+            row.addWidget(b)
+        box.addLayout(row)
+        return self.transport
+
+    def _build_side(self):
+        side = QWidget()
+        side.setObjectName("side")
+        side.setAttribute(Qt.WA_StyledBackground)
+        side.setFixedWidth(324)
+        page = QVBoxLayout(side)
+        page.setContentsMargins(1, 0, 0, 0)
+        page.setSpacing(0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(430)
-        scroll.setMaximumWidth(470)
-        scroll.setWidget(side_host)
-        root.addWidget(scroll, 0)
+        self.settings_page = QWidget()
+        self.settings_page.setObjectName("settings")
+        box = QVBoxLayout(self.settings_page)
+        box.setContentsMargins(20, 16, 20, 16)
+        box.setSpacing(8)
+        self._build_crop(box)
+        box.addSpacing(14)
+        self._build_images(box)
+        box.addStretch(1)
+        scroll.setWidget(self.settings_page)
+        page.addWidget(scroll, 1)
+        page.addWidget(self._build_footer())
+        return side
 
-        src_box, src_l = self._group("来源")
-        self.open_btn = QPushButton("打开视频 / GIF")
-        self.open_btn.clicked.connect(self._open)
-        src_l.addWidget(self.open_btn)
-        self.info_lbl = QLabel("未加载")
-        self.info_lbl.setWordWrap(True)
-        src_l.addWidget(self.info_lbl)
-        side.addWidget(src_box)
+    def _build_crop(self, box):
+        head = QHBoxLayout()
+        head.addWidget(self._label("crop", "head"))
+        head.addStretch(1)
+        self.full_btn = self._button("full_frame", self._full_frame, plain=True)
+        head.addWidget(self.full_btn)
+        box.addLayout(head)
 
-        play_box, play_l = self._group("播放 / 时间区间")
-        nav = QHBoxLayout()
-        self.play_btn = QPushButton("▶")
-        self.play_btn.setFixedWidth(36)
-        self.play_btn.setEnabled(False)
-        self.play_btn.clicked.connect(self._toggle_play)
-        self.frame_slider = RangeSlider()
-        self.frame_slider.setEnabled(False)
-        self.frame_slider.valueChanged.connect(self._on_slider)
-        self.frame_spin = QSpinBox()
-        self.frame_spin.setEnabled(False)
-        self.frame_spin.valueChanged.connect(self.frame_slider.setValue)
-        nav.addWidget(self.play_btn)
-        nav.addWidget(self.frame_slider, 1)
-        nav.addWidget(self.frame_spin)
-        play_l.addLayout(nav)
-        info_row = QHBoxLayout()
-        self.frame_lbl = QLabel("- / -")
-        info_row.addWidget(self.frame_lbl)
-        info_row.addStretch(1)
-        info_row.addWidget(QLabel("倍速"))
-        self.speed_combo = QComboBox()
-        for s in ("0.25x", "0.5x", "1x", "2x", "4x"):
-            self.speed_combo.addItem(s)
-        self.speed_combo.setCurrentText("1x")
-        self.speed_combo.currentIndexChanged.connect(self._on_speed_changed)
-        info_row.addWidget(self.speed_combo)
-        play_l.addLayout(info_row)
-        range_row = QHBoxLayout()
-        range_row.addWidget(QLabel("区间(秒)"))
-        self.sp_start = QDoubleSpinBox(); self.sp_start.setDecimals(3); self.sp_start.setEnabled(False)
-        self.sp_end = QDoubleSpinBox(); self.sp_end.setDecimals(3); self.sp_end.setEnabled(False)
-        self.sp_start.valueChanged.connect(self._on_range_changed)
-        self.sp_end.valueChanged.connect(self._on_range_changed)
-        dash = QLabel("–"); dash.setAlignment(Qt.AlignCenter); dash.setFixedWidth(12)
-        range_row.addWidget(self.sp_start, 1)
-        range_row.addWidget(dash)
-        range_row.addWidget(self.sp_end, 1)
-        play_l.addLayout(range_row)
-        rbtn_row = QHBoxLayout()
-        self.start_here_btn = QPushButton("起=当前"); self.start_here_btn.setEnabled(False)
-        self.end_here_btn = QPushButton("止=当前"); self.end_here_btn.setEnabled(False)
-        self.start_here_btn.clicked.connect(lambda: self._set_range_here("start"))
-        self.end_here_btn.clicked.connect(lambda: self._set_range_here("end"))
-        rbtn_row.addWidget(self.start_here_btn)
-        rbtn_row.addWidget(self.end_here_btn)
-        self.detect_btn = QPushButton("检测循环")
-        self.detect_btn.setEnabled(False)
-        self.detect_btn.clicked.connect(self._detect_loop)
-        rbtn_row.addWidget(self.detect_btn)
-        play_l.addLayout(rbtn_row)
-        self.range_lbl = QLabel("")
-        self.range_lbl.setStyleSheet("color: gray; font-size: 11px;")
-        play_l.addWidget(self.range_lbl)
-        side.addWidget(play_box)
-
-        sel_box, sel_l = self._group("选区 (源像素)")
         grid = QGridLayout()
-        self.sp_x = self._spin()
-        self.sp_y = self._spin()
-        self.sp_w = self._spin(minimum=1)
-        self.sp_h = self._spin(minimum=1)
-        grid.addWidget(QLabel("X"), 0, 0); grid.addWidget(self.sp_x, 0, 1)
-        grid.addWidget(QLabel("Y"), 0, 2); grid.addWidget(self.sp_y, 0, 3)
-        grid.addWidget(QLabel("W"), 1, 0); grid.addWidget(self.sp_w, 1, 1)
-        grid.addWidget(QLabel("H"), 1, 2); grid.addWidget(self.sp_h, 1, 3)
-        sel_l.addLayout(grid)
-        self.sp_x.valueChanged.connect(self._on_pos_spin)
-        self.sp_y.valueChanged.connect(self._on_pos_spin)
-        self.sp_w.valueChanged.connect(lambda _v: self._on_size_spin("w"))
-        self.sp_h.valueChanged.connect(lambda _v: self._on_size_spin("h"))
-        opt_row = QHBoxLayout()
-        self.lock_cb = QCheckBox("锁定尺寸")
-        self.lock_cb.toggled.connect(self._on_lock)
-        self.ratio_cb = QCheckBox("锁定比例")
-        self.ratio_cb.toggled.connect(self._on_lock_ratio)
-        self.sp_rw = QSpinBox(); self.sp_rw.setRange(1, 100000); self.sp_rw.setValue(16)
-        self.sp_rh = QSpinBox(); self.sp_rh.setRange(1, 100000); self.sp_rh.setValue(9)
-        self.sp_rw.valueChanged.connect(self._on_ratio_changed)
-        self.sp_rh.valueChanged.connect(self._on_ratio_changed)
-        opt_row.addWidget(self.lock_cb)
-        opt_row.addWidget(self.ratio_cb)
-        opt_row.addWidget(self.sp_rw)
-        opt_row.addWidget(QLabel(":"))
-        opt_row.addWidget(self.sp_rh)
-        sel_l.addLayout(opt_row)
-        self.black_cb = QCheckBox("预览: 选区外纯黑")
-        self.black_cb.toggled.connect(self.canvas.set_black_outside)
-        sel_l.addWidget(self.black_cb)
-        side.addWidget(sel_box)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        self.box_sp = {}
+        for n, key in enumerate("xywh"):
+            sp = self._number(0 if key in "xy" else 1, 99999, 0, key, self._box_typed)
+            self.box_sp[key] = sp
+            lbl = self._label(key)
+            lbl.setMinimumWidth(16)
+            grid.addWidget(lbl, n // 2, n % 2 * 2)
+            grid.addWidget(sp, n // 2, n % 2 * 2 + 1)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        box.addLayout(grid)
+        self.box_note = QLabel()
+        self.box_note.setProperty("role", "note")
+        self.box_note.setWordWrap(True)
+        self.box_note.hide()
+        self._note = None
+        box.addWidget(self.box_note)
 
-        comp_box, comp_l = self._group("压缩像素 / 预览 (等比例)")
-        comp_row = QHBoxLayout()
-        self.comp_cb = QCheckBox("压缩到")
-        self.comp_cb.toggled.connect(self._on_comp_toggle)
-        self.sp_tw = QSpinBox(); self.sp_tw.setRange(1, 100000); self.sp_tw.setValue(160)
-        self.sp_th = QSpinBox(); self.sp_th.setRange(1, 100000); self.sp_th.setValue(50)
-        self.sp_tw.valueChanged.connect(lambda _v: self._on_comp_size("w"))
-        self.sp_th.valueChanged.connect(lambda _v: self._on_comp_size("h"))
-        comp_row.addWidget(self.comp_cb)
-        comp_row.addWidget(self.sp_tw)
-        comp_row.addWidget(QLabel("x"))
-        comp_row.addWidget(self.sp_th)
-        comp_row.addWidget(QLabel("px"))
-        self.res_combo = QComboBox()
-        self.res_combo.addItems(["平滑", "锐利"])
-        self.res_combo.currentIndexChanged.connect(self._on_comp_changed)
-        comp_row.addWidget(self.res_combo)
-        comp_l.addLayout(comp_row)
-        self.comp_hint = QLabel("填一个，另一个按选区比例自动")
-        self.comp_hint.setStyleSheet("color: gray; font-size: 11px;")
-        comp_l.addWidget(self.comp_hint)
-        self.pixel_preview = PixelPreview()
-        comp_l.addWidget(self.pixel_preview)
-        self.pixel_lbl = QLabel("像素预览")
-        comp_l.addWidget(self.pixel_lbl)
-        side.addWidget(comp_box)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.shape_box = QComboBox()
+        self.shape_box.addItem("")
+        for a, b in SHAPES:
+            self.shape_box.addItem(f"{a}:{b}")
+        self.shape_box.addItem("")
+        self.shape_box.currentIndexChanged.connect(self._shape_changed)
+        self._t(self.shape_box.setAccessibleName, "shape")
+        self.ratio_w = self._number(1, 9999, 16, "w", self._shape_changed)
+        self.ratio_h = self._number(1, 9999, 5, "h", self._shape_changed)
+        self.ratio_colon = QLabel(":")
+        row.addWidget(self._label("shape"))
+        row.addWidget(self.shape_box, 1)
+        for w in (self.ratio_w, self.ratio_colon, self.ratio_h):
+            w.hide()
+            row.addWidget(w)
+        box.addLayout(row)
+        self.lock_cb = QCheckBox()
+        self.lock_cb.toggled.connect(self._lock_changed)
+        self._t(self.lock_cb.setText, "lock")
+        self._t(self.lock_cb.setToolTip, "lock_tip")
+        self.hide_cb = QCheckBox()
+        self.hide_cb.toggled.connect(self._hide_changed)
+        self._t(self.hide_cb.setText, "hide_rest")
+        box.addWidget(self.lock_cb)
+        box.addWidget(self.hide_cb)
 
-        exp_box, exp_l = self._group("导出")
-        out_row = QHBoxLayout()
-        self.out_edit = QLineEdit()
-        self.out_edit.setPlaceholderText("输出文件夹")
-        out_btn = QPushButton("...")
-        out_btn.setFixedWidth(32)
-        out_btn.clicked.connect(self._pick_out)
-        out_row.addWidget(self.out_edit, 1); out_row.addWidget(out_btn)
-        exp_l.addLayout(out_row)
-        fmt_row = QHBoxLayout()
-        fmt_row.addWidget(QLabel("格式"))
-        self.fmt_combo = QComboBox()
-        self.fmt_combo.addItems(["PNG", "JPG"])
-        fmt_row.addWidget(self.fmt_combo, 1)
-        self.zip_cb = QCheckBox("打包 .zip")
-        fmt_row.addWidget(self.zip_cb)
-        exp_l.addLayout(fmt_row)
-        step_row = QHBoxLayout()
-        step_row.addWidget(QLabel("帧间隔"))
-        self.sp_step = QSpinBox()
-        self.sp_step.setRange(1, 100000)
-        self.sp_step.setValue(1)
-        self.sp_step.valueChanged.connect(self._update_export_count)
-        step_row.addWidget(self.sp_step)
-        step_row.addWidget(QLabel("每 N 帧取 1"))
-        step_row.addStretch(1)
-        exp_l.addLayout(step_row)
-        dedup_row = QHBoxLayout()
-        self.dedup_cb = QCheckBox("跳过相似帧")
-        self.dedup_cb.toggled.connect(self._update_export_count)
-        self.sp_dedup = QDoubleSpinBox()
-        self.sp_dedup.setDecimals(1); self.sp_dedup.setRange(0.1, 50.0); self.sp_dedup.setValue(1.0)
-        dedup_row.addWidget(self.dedup_cb)
-        dedup_row.addWidget(QLabel("阈值"))
-        dedup_row.addWidget(self.sp_dedup)
-        dedup_row.addStretch(1)
-        exp_l.addLayout(dedup_row)
-        self.count_lbl = QLabel("将导出: -")
-        exp_l.addWidget(self.count_lbl)
-        self.export_btn = QPushButton("导出全部帧")
-        self.export_btn.setEnabled(False)
-        self.export_btn.clicked.connect(self._export)
-        exp_l.addWidget(self.export_btn)
-        self.progress = QProgressBar()
-        self.progress.setVisible(False)
-        exp_l.addWidget(self.progress)
-        self.status_lbl = QLabel("")
-        self.status_lbl.setWordWrap(True)
-        exp_l.addWidget(self.status_lbl)
-        side.addWidget(exp_box)
+    def _build_images(self, box):
+        head = QHBoxLayout()
+        head.addWidget(self._label("images", "head"))
+        head.addStretch(1)
+        self.size_lbl = QLabel()
+        self.size_lbl.setProperty("role", "muted")
+        head.addWidget(self.size_lbl)
+        box.addLayout(head)
+        self.preview = OutputPreview()
+        box.addWidget(self.preview)
 
-        side.addStretch(1)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.resize_cb = QCheckBox()
+        self.resize_cb.toggled.connect(self._resize_toggled)
+        self._t(self.resize_cb.setText, "resize")
+        self.out_w = self._number(1, 99999, 160, "w", lambda _: self._out_typed("w"))
+        self.out_h = self._number(1, 99999, 90, "h", lambda _: self._out_typed("h"))
+        self.how_box = QComboBox()
+        self.how_box.addItems(["", ""])
+        self.how_box.currentIndexChanged.connect(self._refresh_output)
+        row.addWidget(self.resize_cb)
+        row.addStretch(1)
+        row.addWidget(self.out_w)
+        row.addWidget(QLabel("×"))
+        row.addWidget(self.out_h)
+        box.addLayout(row)
+        box.addWidget(self.how_box)
 
-    def _group(self, title):
-        box = QGroupBox(title)
-        lay = QVBoxLayout(box)
-        lay.setSpacing(6)
-        return box, lay
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.step_sp = self._number(1, 99999, 1, "every_before", self._refresh_count)
+        row.addWidget(self._label("every_before"))
+        row.addWidget(self.step_sp)
+        row.addWidget(self._label("every_after"))
+        row.addStretch(1)
+        box.addLayout(row)
 
-    def _spin(self, minimum=0, value=0):
-        sp = QSpinBox()
-        sp.setMaximum(100000)
-        sp.setMinimum(minimum)
-        sp.setValue(value)
-        sp.setEnabled(False)
-        return sp
+        row = QHBoxLayout()
+        self.similar_cb = QCheckBox()
+        self.similar_cb.toggled.connect(self._similar_toggled)
+        self._t(self.similar_cb.setText, "similar")
+        self.similar_box = QComboBox()
+        for key in SIMILAR:
+            self.similar_box.addItem("", key)
+        self.similar_box.setCurrentIndex(1)
+        self._t(self.similar_box.setToolTip, "similar_tip")
+        row.addWidget(self.similar_cb)
+        row.addStretch(1)
+        row.addWidget(self.similar_box)
+        box.addLayout(row)
 
-    def _hline(self):
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setFrameShadow(QFrame.Sunken)
-        return line
+        row = QHBoxLayout()
+        self.format_box = QComboBox()
+        self.format_box.addItems(["PNG", "JPG"])
+        self._t(self.format_box.setAccessibleName, "format")
+        row.addWidget(self._label("format"))
+        row.addWidget(self.format_box)
+        row.addStretch(1)
+        self.zip_cb = QCheckBox()
+        self._t(self.zip_cb.setText, "zip")
+        row.addWidget(self.zip_cb)
+        box.addLayout(row)
 
-    def _open(self):
+    def _build_footer(self):
+        foot = QWidget()
+        foot.setObjectName("footer")
+        foot.setAttribute(Qt.WA_StyledBackground)
+        box = QVBoxLayout(foot)
+        box.setContentsMargins(20, 14, 20, 16)
+        box.setSpacing(10)
+        self.result = Notice()
+        box.addWidget(self.result)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.folder_edit = QLineEdit()
+        self.folder_edit.textEdited.connect(self._folder_edited)
+        self._t(self.folder_edit.setPlaceholderText, "choose_folder")
+        self.folder_edit.textChanged.connect(self.folder_edit.setToolTip)
+        self._t(self.folder_edit.setAccessibleName, "save_to")
+        self.folder_btn = self._button(tip="choose_folder", icon="folder", action=self._choose_folder)
+        row.addWidget(self._label("save_to"))
+        row.addWidget(self.folder_edit, 1)
+        row.addWidget(self.folder_btn)
+        box.addLayout(row)
+        self.export_btn = self._button(action=self._export)
+        self.export_btn.setProperty("primary", True)
+        box.addWidget(self.export_btn)
+        return foot
+
+    def _switch_language(self):
+        i18n.set_language("en" if i18n.language() == "zh" else "zh")
+        self.settings.setValue("language", i18n.language())
+        self._retranslate()
+
+    def _retranslate(self):
+        for setter, key in self._texts:
+            setter(tr(key))
+        self.shape_box.setItemText(0, tr("shape_free"))
+        self.shape_box.setItemText(self.shape_box.count() - 1, tr("shape_custom"))
+        for n, key in enumerate(("smooth", "sharp")):
+            self.how_box.setItemText(n, tr(key))
+        for n, key in enumerate(SIMILAR):
+            self.similar_box.setItemText(n, tr(key))
+        self.banner.retranslate()
+        self.result.retranslate()
+        self._show_note(self._note)
+        self._retheme_icons()
+        self._refresh_facts()
+        self._refresh_position()
+        self._refresh_count()
+        self._refresh_output()
+
+    def _retheme(self, *_):
+        theme.apply(QApplication.instance())
+        self._retheme_icons()
+        self.update()
+
+    def _retheme_icons(self):
+        for b, name in self._icons:
+            if b is self.play_btn:
+                name = "pause" if self._player else "play"
+                b.setToolTip(tr(name))
+                b.setAccessibleName(tr(name))
+            b.setIcon(theme.icon(name))
+
+    def _enable(self):
+        busy = bool(self._export_job or self._loop_job)
+        ready = self.source is not None and not busy
+        self.open_btn.setEnabled(not busy)
+        self.canvas.setEnabled(not busy)
+        for w in (self.transport, self.settings_page, self.folder_edit, self.folder_btn, self.export_btn):
+            w.setEnabled(ready)
+        self.export_btn.setVisible(self._export_job is None)
+        resize, similar = self.resize_cb.isChecked(), self.similar_cb.isChecked()
+        for w in (self.out_w, self.out_h, self.how_box):
+            w.setEnabled(ready and resize)
+        self.similar_box.setEnabled(ready and similar)
+        for key in "wh":
+            self.box_sp[key].setEnabled(ready and not self.lock_cb.isChecked())
+        self.shape_box.setEnabled(ready and not self.lock_cb.isChecked())
+
+    def _start(self, thread):
+        thread.finished.connect(self._reap)
+        self._threads.append(thread)
+        thread.start()
+        return thread
+
+    def _reap(self):
+        self._threads = [t for t in self._threads if not t.isFinished()]
+
+    def _job(self, work, done, failed, cancelled, progress=None):
+        job = Job(work)
+        job.done.connect(done)
+        job.failed.connect(failed)
+        job.cancelled.connect(cancelled)
+        if progress:
+            job.progress.connect(progress)
+        return job
+
+    def dragEnterEvent(self, e):
+        if self.open_btn.isEnabled() and any(u.isLocalFile() for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.open_path(next(u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()))
+
+    def _choose_file(self):
+        if not self.open_btn.isEnabled():
+            return
+        types = " ".join("*" + ext for ext in MEDIA_EXTS)
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择视频或 GIF", "",
-            "媒体 (*.mp4 *.avi *.mov *.mkv *.webm *.m4v *.wmv *.gif);;所有文件 (*.*)",
-        )
-        if not path:
+            self, tr("open_title"), self.settings.value("folder") or "",
+            f"{tr('filter_media')} ({types});;{tr('filter_all')} (*)")
+        if path:
+            self.settings.setValue("folder", os.path.dirname(path))
+            self.open_path(path)
+
+    def _open_sample(self):
+        self.open_path(SAMPLE)
+
+    def open_path(self, path):
+        path = os.path.abspath(path)
+        self._stop_play()
+        if self._open_job:
+            self._open_job.cancel()
+        self._open_job = self._job(lambda job: FrameSource(path, job.stopping, job.report),
+                                   self._opened, self._open_failed, self._open_cancelled, self._open_progress)
+        self._open_job.path = path
+        self.banner.tell("busy", ("reading", {"name": os.path.basename(path)}),
+                         actions=[("cancel", self._open_job.cancel)], progress=True)
+        self._start(self._open_job)
+
+    def _open_progress(self, job, done, total):
+        if job is self._open_job:
+            self.banner.advance(done, total)
+
+    def _open_cancelled(self, job):
+        if job is self._open_job:
+            self._open_job = None
+            self.banner.clear()
+
+    def _open_failed(self, job, exc):
+        if job is self._open_job:
+            self._open_job = None
+            self.banner.tell("bad", message_of(exc), lead=("open_failed", {"name": os.path.basename(job.path)}))
+
+    def _opened(self, job, source):
+        if job is not self._open_job:
+            source.close()
             return
-        try:
-            src = FrameSource(path)
-        except Exception as exc:
-            QMessageBox.critical(self, "打开失败", str(exc))
-            return
-        self._stop_playback()
+        self._open_job = None
+        self.banner.clear()
+        self.result.clear()
+        if self._thumb_job:
+            self._thumb_job.cancel()
         if self.source:
             self.source.close()
-        self.source = src
-        self.path = path
-        self._on_loaded()
+        self.source = source
+        if source.truncated:
+            self.banner.tell("bad", ("file_cut", {"n": source.count}))
 
-    def _on_loaded(self):
-        s = self.source
-        self.canvas.set_image_size(s.width, s.height)
-        self.info_lbl.setText(
-            f"{os.path.basename(self.path)}\n{s.width}x{s.height} · {s.count} 帧 · {s.fps:.1f} fps"
-        )
-        for sp, mx in ((self.sp_x, s.width - 1), (self.sp_y, s.height - 1),
-                       (self.sp_w, s.width), (self.sp_h, s.height)):
-            sp.setEnabled(True)
-            sp.setMaximum(max(mx, 1))
-
-        self.frame_slider.setEnabled(True)
-        self.frame_slider.setRange(0, max(s.count - 1, 0))
-        self.frame_slider.setValue(0)
-        self.frame_spin.setEnabled(True)
-        self.frame_spin.setRange(0, max(s.count - 1, 0))
-        self.export_btn.setEnabled(True)
-        self.play_btn.setEnabled(True)
-
-        duration = s.count / self._pfps()
-        for sp in (self.sp_start, self.sp_end, self.start_here_btn, self.end_here_btn,
-                   self.detect_btn):
-            sp.setEnabled(True)
-        for sp in (self.sp_start, self.sp_end):
+        for sp in (self.start_sp, self.end_sp):
             sp.blockSignals(True)
-            sp.setRange(0.0, round(duration, 3))
+            sp.setRange(0, round(source.duration, 3))
             sp.blockSignals(False)
-        self.sp_start.setValue(0.0)
-        self.sp_end.setValue(round(duration, 3))
+        self.timeline.set_source(source)
+        self.stage.setCurrentWidget(self.canvas)
+        self._frame = None
+        self._set_range(0, source.count - 1)
+        self._go(0)
 
-        self.canvas.set_rect(0, 0, s.width, s.height)
-        stem = os.path.splitext(os.path.basename(self.path))[0]
-        self.out_edit.setText(os.path.join(os.path.dirname(self.path), f"{stem}_crop"))
-        self.frame_slider.setValue(0)
-        self._on_range_changed()
-        self._show_frame(0)
+        full = (0, 0, source.width, source.height)
+        sample = job.path == SAMPLE
+        self.lock_cb.setChecked(False)
+        self.shape_box.setCurrentIndex(0)
+        self.canvas.box = (0, 0, 0, 0)
+        self.canvas.set_box(SAMPLE_BOX if sample else full)
+        stem = os.path.splitext(os.path.basename(job.path))[0]
+        # not into the program folder
+        where = QStandardPaths.writableLocation(QStandardPaths.PicturesLocation) if sample else os.path.dirname(job.path)
+        self.folder_edit.setText(os.path.normpath(os.path.join(where, stem + "_crop")))
+        self._refresh_facts()
+        self._enable()
+        self.canvas.setFocus()
 
-    def _show_frame(self, idx):
+        self._thumb_job = Job(lambda job: make_thumbs(source, job))
+        self._thumb_job.item.connect(self._thumb_ready)
+        self._start(self._thumb_job)
+
+    def _thumb_ready(self, job, k, img):
+        if job is self._thumb_job:
+            self.timeline.set_thumb(k, img)
+
+    def _refresh_facts(self):
+        s = self.source
+        self.name_lbl.setText(os.path.basename(s.path) if s else "FrameCropper")
+        self.name_lbl.setToolTip(s.path if s else "")
+        self.setWindowTitle(f"{os.path.basename(s.path)} - FrameCropper" if s else "FrameCropper")
+        self.facts_lbl.setText(tr("facts", w=s.width, h=s.height, fps=f"{s.fps:.2f}".rstrip("0").rstrip("."),
+                                  n=f"{s.count:,}", time=clock(s.duration)) if s else "")
+
+    def _go(self, index):
         if not self.source:
+            return
+        self._stop_play()
+        index = min(max(index, 0), self.source.count - 1)
+        if index == self.current and self._frame is not None:
             return
         try:
-            arr = self.source.get_frame(idx)
-        except Exception as exc:
-            self.status_lbl.setText(f"读取帧失败: {exc}")
+            arr = self.source.get_frame(index)
+        except UserError as exc:
+            self.banner.tell("bad", message_of(exc))
             return
+        self._show(index, arr)
+
+    def _show(self, index, arr):
+        self.current, self._frame = index, arr
         self.canvas.set_frame(arr)
-        self._cur_frame = arr
-        self._update_frame_label(idx)
-        self._refresh_pixel_preview()
+        self.timeline.set_current(index)
+        self._refresh_position()
+        self._refresh_output()
 
-    def _update_frame_label(self, idx):
-        self.frame_lbl.setText(f"{idx + 1} / {self.source.count}")
+    def _refresh_position(self):
+        s = self.source
+        self.clock_lbl.setText(clock(s.times[self.current]) if s else clock(0))
+        self.frame_lbl.setText(tr("frame_of", i=f"{self.current + 1:,}", n=f"{s.count:,}") if s else "")
 
-    def _on_slider(self, v):
-        if self._playing():
-            self._stop_playback()
-        if self.frame_spin.value() != v:
-            self.frame_spin.blockSignals(True)
-            self.frame_spin.setValue(v)
-            self.frame_spin.blockSignals(False)
-        self._show_frame(v)
-
-    def _on_canvas_rect(self, x, y, w, h):
-        for sp, val in ((self.sp_x, x), (self.sp_y, y), (self.sp_w, w), (self.sp_h, h)):
-            sp.blockSignals(True)
-            sp.setValue(val)
-            sp.blockSignals(False)
-        self._refresh_pixel_preview()
-
-    def _on_pos_spin(self):
-        self._apply_spin_rect()
-
-    def _on_size_spin(self, which):
-        if self.canvas.lock_ratio:
-            r = self.canvas.ratio
-            if which == "w":
-                self._set_spin(self.sp_h, max(1, round(self.sp_w.value() / r)))
-            else:
-                self._set_spin(self.sp_w, max(1, round(self.sp_h.value() * r)))
-        self._apply_spin_rect()
-
-    def _apply_spin_rect(self):
-        self.canvas.set_rect(self.sp_x.value(), self.sp_y.value(),
-                             self.sp_w.value(), self.sp_h.value(), emit=False)
-        self._refresh_pixel_preview()
-
-    def _set_spin(self, sp, val):
-        sp.blockSignals(True)
-        sp.setValue(int(val))
-        sp.blockSignals(False)
-
-    def _on_lock(self, locked):
-        if locked and self.ratio_cb.isChecked():
-            self.ratio_cb.setChecked(False)
-        self.canvas.set_locked(locked)
-        self.sp_w.setReadOnly(locked)
-        self.sp_h.setReadOnly(locked)
-
-    def _on_lock_ratio(self, on):
-        if on and self.lock_cb.isChecked():
-            self.lock_cb.setChecked(False)
-        self.canvas.set_lock_ratio(on)
-        if on:
-            self._on_ratio_changed()
-
-    def _on_ratio_changed(self):
-        rh = self.sp_rh.value()
-        if rh <= 0:
-            return
-        self.canvas.set_ratio(self.sp_rw.value() / rh)
-        if self.canvas.lock_ratio and self.source:
-            x, y, w, _ = self.canvas.rect_ints()
-            self.canvas.set_rect(x, y, w, max(1, round(w / self.canvas.ratio)))
-
-    def _update_export_count(self):
-        if not self.source:
-            self.count_lbl.setText("将导出: -")
-            return
-        import math
-
-        step = max(1, self.sp_step.value())
-        a, b = self._start_frame(), self._end_frame()
-        nrange = b - a + 1
-        out = math.ceil(nrange / step)
-        if self.dedup_cb.isChecked():
-            self.count_lbl.setText(f"将导出: ≤{out} 张 (跳过相似帧后,导出时确定)")
+    def keyPressEvent(self, e):
+        action = {Qt.Key_Space: self._toggle_play, Qt.Key_I: self._start_here, Qt.Key_O: self._end_here,
+                  Qt.Key_Comma: lambda: self._go(self.current - 1),
+                  Qt.Key_Period: lambda: self._go(self.current + 1)}.get(e.key())
+        if action and self.source and self.transport.isEnabled() and not e.modifiers():
+            action()
         else:
-            self.count_lbl.setText(f"将导出: {out} 张 (区间 {nrange} 帧)")
-
-    def _target_size(self):
-        if self.comp_cb.isChecked():
-            return (self.sp_tw.value(), self.sp_th.value())
-        return None
-
-    def _resample(self):
-        return "sharp" if self.res_combo.currentIndex() == 1 else "smooth"
-
-    def _crop_aspect(self):
-        _, _, w, h = self.canvas.rect_ints()
-        return (w / h) if h else 1.0
-
-    def _sync_comp_to_ratio(self):
-        aspect = self._crop_aspect()
-        if self._comp_driver == "w":
-            self._set_spin(self.sp_th, max(1, round(self.sp_tw.value() / aspect)))
-        else:
-            self._set_spin(self.sp_tw, max(1, round(self.sp_th.value() * aspect)))
-
-    def _on_comp_size(self, which):
-        self._comp_driver = which
-        self._refresh_pixel_preview()
-
-    def _on_comp_toggle(self, on):
-        self._refresh_pixel_preview()
-
-    def _on_comp_changed(self):
-        self._refresh_pixel_preview()
-
-    def _refresh_pixel_preview(self):
-        if self._cur_frame is None:
-            self.pixel_preview.set_image(None)
-            self.pixel_lbl.setText("像素预览")
-            return
-        if self.comp_cb.isChecked():
-            self._sync_comp_to_ratio()
-        out = process_frame(self._cur_frame, self.canvas.rect_ints(),
-                            self._target_size(), self._resample())
-        self.pixel_preview.set_image(out)
-        if out.size:
-            h, w = out.shape[:2]
-            tag = " (压缩)" if self.comp_cb.isChecked() else ""
-            self.pixel_lbl.setText(f"像素预览  {w}x{h}{tag}")
-        else:
-            self.pixel_lbl.setText("像素预览")
-
-    def _pfps(self):
-        f = self.source.fps if self.source else 0.0
-        return f if 0 < f <= 240 else 24.0
-
-    def _speed(self):
-        return float(self.speed_combo.currentText().rstrip("x"))
-
-    def _start_frame(self):
-        if not self.source:
-            return 0
-        return max(0, min(round(self.sp_start.value() * self._pfps()), self.source.count - 1))
-
-    def _end_frame(self):
-        if not self.source:
-            return 0
-        return max(self._start_frame(), min(round(self.sp_end.value() * self._pfps()),
-                                            self.source.count - 1))
-
-    def _set_range_here(self, which):
-        if not self.source:
-            return
-        sec = round(self.frame_slider.value() / self._pfps(), 3)
-        (self.sp_start if which == "start" else self.sp_end).setValue(sec)
-
-    def _detect_loop(self):
-        if not self.source:
-            return
-        self._set_busy(True)
-        self.progress.setVisible(True)
-        self.progress.setRange(0, max(1, self.source.count))
-        self.progress.setValue(0)
-        self.status_lbl.setText("检测循环中...")
-        self._thread = QThread()
-        self._worker = LoopDetectWorker(self.path, self.source.count, self.source.fps)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.progress.connect(self._on_progress)
-        self._worker.finished.connect(self._on_detect_done)
-        self._worker.error.connect(self._on_error)
-        self._worker.finished.connect(self._thread.quit)
-        self._worker.error.connect(self._thread.quit)
-        self._thread.start()
-
-    def _on_detect_done(self, period, n):
-        self._set_busy(False)
-        self.progress.setVisible(False)
-        if period and 1 < period < n:
-            self.sp_start.setValue(0.0)
-            self.sp_end.setValue(round((period - 1) / self._pfps(), 3))
-            reps = n / period
-            self.status_lbl.setText(
-                f"检测到循环周期 {period} 帧 (共 {n} 帧 ≈ {reps:.1f} 次),已限定到 0–{period - 1}"
-            )
-        elif period == 1:
-            self.status_lbl.setText(f"所有 {n} 帧几乎相同 (静止),未改动区间")
-        else:
-            self.status_lbl.setText(f"未检测到精确循环 (共 {n} 帧;连续/单次动画,无完全重复)")
-
-    def _on_range_changed(self):
-        if not self.source:
-            return
-        a, b = self._start_frame(), self._end_frame()
-        full = (a, b) == (0, self.source.count - 1)
-        self.range_lbl.setText(
-            ("整段 · 共 %d 帧" % self.source.count) if full
-            else f"区间: 帧 {a}–{b} · 共 {b - a + 1} 帧"
-        )
-        self.frame_slider.set_band(0, -1) if full else self.frame_slider.set_band(a, b)
-        self._update_export_count()
-        if self._playing():
-            self._stop_playback()
-            self._start_playback()
-
-    def _on_speed_changed(self):
-        if self._play_worker is not None:
-            self._stop_playback()
-            self._start_playback()
-
-    def _playing(self):
-        return self._play_worker is not None
+            super().keyPressEvent(e)
 
     def _toggle_play(self):
-        if self._playing():
-            self._stop_playback()
-        elif self.source:
-            self._start_playback()
+        if self._player:
+            self._stop_play()
+        elif self.source and self.last > self.first:
+            begin = self.current if self.first <= self.current < self.last else self.first
+            self._player = Player(self.source, self.first, self.last, self.speed_box.currentData(), begin)
+            self._player.frame.connect(self._played)
+            self._player.failed.connect(self._play_failed)
+            self._start(self._player)
+            self._retheme_icons()
 
-    def _start_playback(self):
-        a, b = self._start_frame(), self._end_frame()
-        self._pp_clock.start()
-        self._pp_last_ms = -1000
-        rate = self._pfps() * self._speed()
-        self._play_thread = QThread()
-        self._play_worker = PlaybackWorker(self.path, a, b, rate,
-                                           self.source.count, self.source.fps)
-        self._play_worker.moveToThread(self._play_thread)
-        self._play_thread.started.connect(self._play_worker.run)
-        self._play_worker.frame_ready.connect(self._on_playback_frame)
-        self._play_worker.finished.connect(self._play_thread.quit)
-        self._play_thread.start()
-        self.play_btn.setText("⏸")
+    def _stop_play(self):
+        if self._player:
+            self._player.stop()
+            self._player = None
+            self._retheme_icons()
 
-    def _stop_playback(self):
-        if self._play_worker is None:
+    def _replay(self):
+        if self._player:
+            self._stop_play()
+            self._toggle_play()
+
+    def _played(self, player, index, arr):
+        if player is self._player:
+            self._show(index, arr)
+        player.shown()
+
+    def _play_failed(self, player, exc):
+        if player is self._player:
+            self._stop_play()
+            self.banner.tell("bad", message_of(exc))
+
+    def _forget_loop(self):
+        if self.banner.kind in ("ok", "info"):
+            self.banner.clear()
+
+    def _set_range(self, first, last):
+        self._forget_loop()
+        self.first, self.last = first, last
+        self.timeline.set_range(first, last)
+        for sp, value in ((self.start_sp, self.source.times[first]), (self.end_sp, self.source.end_of(last))):
+            sp.blockSignals(True)
+            sp.setValue(float(value))
+            sp.blockSignals(False)
+        self._refresh_count()
+        self._replay()
+
+    def _range_dragged(self, first, last):
+        end = "last" if last != self.last else "first"
+        if (first, last) == (self.first, self.last):
             return
-        self._play_worker.stop()
-        self._play_thread.quit()
-        self._play_thread.wait(2000)
-        self._play_worker = None
-        self._play_thread = None
-        self.play_btn.setText("▶")
-        self._refresh_pixel_preview()
+        self._stop_play()
+        self._set_range(first, last)
+        self._go(last if end == "last" else first)
 
-    def _on_playback_frame(self, index, arr):
-        self.canvas.set_frame(arr)
-        self._cur_frame = arr
-        self.frame_slider.blockSignals(True)
-        self.frame_spin.blockSignals(True)
-        self.frame_slider.setValue(index)
-        self.frame_spin.setValue(index)
-        self.frame_slider.blockSignals(False)
-        self.frame_spin.blockSignals(False)
-        self._update_frame_label(index)
-        now = self._pp_clock.elapsed()
-        if now - self._pp_last_ms >= 120:
-            self._pp_last_ms = now
-            self._refresh_pixel_preview()
+    def _range_typed(self):
+        self._set_range(*self.source.span(self.start_sp.value(), self.end_sp.value()))
 
-    def _pick_out(self):
-        start = self.out_edit.text() or (os.path.dirname(self.path) if self.path else "")
-        d = QFileDialog.getExistingDirectory(self, "选择输出文件夹", start)
-        if d:
-            self.out_edit.setText(d)
+    def _start_here(self):
+        self._set_range(self.current, max(self.current, self.last))
+
+    def _end_here(self):
+        self._set_range(min(self.current, self.first), self.current)
+
+    def _whole_range(self):
+        self._set_range(0, self.source.count - 1)
+
+    def _images(self):
+        return len(range(self.first, self.last + 1, self.step_sp.value()))
+
+    def _refresh_count(self):
+        if not self.source:
+            self.count_lbl.setText("")
+            self.export_btn.setText(tr("export"))
+            return
+        n = self._images()
+        self.count_lbl.setText(tr("range_frames", n=f"{self.last - self.first + 1:,}"))
+        key = "export_1" if n == 1 else "export_most" if self.similar_cb.isChecked() else "export_n"
+        self.export_btn.setText(tr(key, n=f"{n:,}"))
+
+    def _find_loop(self):
+        self._stop_play()
+        source, box, first, last = self.source, self.canvas.box, self.first, self.last
+
+        def work(job):
+            reader = source.clone()
+            try:
+                return find_loop_period(collect_signatures(reader, box, first, last, job.report, job.stopping))
+            finally:
+                reader.close()
+
+        self._loop_job = self._job(work, self._loop_done, self._loop_failed, self._loop_cancelled, self._loop_progress)
+        self.banner.tell("busy", ("loop_busy", {}), actions=[("cancel", self._loop_job.cancel)], progress=True)
+        self._enable()
+        self._start(self._loop_job)
+
+    def _loop_progress(self, job, done, total):
+        if job is self._loop_job:
+            self.banner.advance(done, total)
+
+    def _loop_done(self, job, period):
+        self._loop_job = None
+        self._enable()
+        if period and period > 1:
+            self._set_range(self.first, self.first + period - 1)
+            self.banner.tell("ok", ("loop_found", {"n": period}))
+        else:
+            self.banner.tell("info", ("loop_still" if period else "loop_none", {}))
+
+    def _loop_failed(self, job, exc):
+        self._loop_job = None
+        self._enable()
+        self.banner.tell("bad", message_of(exc))
+
+    def _loop_cancelled(self, job):
+        self._loop_job = None
+        self._enable()
+        self.banner.clear()
+
+    def _box_changed(self):
+        for key, value in zip("xywh", self.canvas.box):
+            self.box_sp[key].blockSignals(True)
+            self.box_sp[key].setValue(value)
+            self.box_sp[key].blockSignals(False)
+        self._show_note(None)
+        self._forget_loop()
+        self._refresh_output()
+
+    def _show_note(self, note):
+        self._note = note
+        self.box_note.setVisible(note is not None)
+        if note:
+            self.box_note.setText(tr(note[0], **note[1]))
+
+    def _box_typed(self):
+        size = (self.source.width, self.source.height)
+        x, y, w, h = (self.box_sp[k].value() for k in "xywh")
+        if self.canvas.ratio and self.sender() is self.box_sp["w"]:
+            h = max(round(w / self.canvas.ratio), 1)
+        elif self.canvas.ratio and self.sender() is self.box_sp["h"]:
+            w = max(round(h * self.canvas.ratio), 1)
+        note = None
+        if w > size[0] or h > size[1]:
+            note = ("box_shrunk", {"w": size[0], "h": size[1]})
+            if self.canvas.ratio:
+                _, _, w, h = shaped((0, 0, *size), self.canvas.ratio, size)
+        elif x + w > size[0] or y + h > size[1]:
+            note = ("box_moved", {})
+        self.canvas.box = fit((x, y, w, h), size)
+        self.canvas.update()
+        self._box_changed()
+        self._show_note(note)
+
+    def _full_frame(self):
+        size = (self.source.width, self.source.height)
+        self.lock_cb.setChecked(False)
+        whole = (0, 0, *size)
+        self.canvas.set_box(shaped(whole, self.canvas.ratio, size) if self.canvas.ratio else whole)
+
+    def _shape_changed(self):
+        n = self.shape_box.currentIndex()
+        custom = n == self.shape_box.count() - 1
+        for w in (self.ratio_w, self.ratio_colon, self.ratio_h):
+            w.setVisible(custom)
+        a, b = (self.ratio_w.value(), self.ratio_h.value()) if custom else SHAPES[n - 1]
+        self.canvas.ratio = a / b if n else None
+        if self.canvas.ratio and self.source:
+            self.canvas.set_box(shaped(self.canvas.box, a / b, (self.source.width, self.source.height)))
+
+    def _lock_changed(self, on):
+        self.canvas.locked = on
+        self.canvas.update()
+        self._enable()
+
+    def _hide_changed(self, on):
+        self.canvas.hide_rest = on
+        self.canvas.update()
+
+    def _resize_toggled(self):
+        self._enable()
+        self._refresh_output()
+
+    def _similar_toggled(self):
+        self._enable()
+        self._refresh_count()
+
+    def _out_typed(self, side):
+        self._out_driver = side
+        self._refresh_output()
+
+    def _target(self):
+        return (self.out_w.value(), self.out_h.value()) if self.resize_cb.isChecked() else None
+
+    def _how(self):
+        return "sharp" if self.how_box.currentIndex() == 1 else "smooth"
+
+    def _refresh_output(self):
+        if self._frame is None or not all(self.canvas.box[2:]):
+            self.preview.set_image(None)
+            self.size_lbl.setText("")
+            return
+        _, _, w, h = self.canvas.box
+        follower, value = ((self.out_h, self.out_w.value() * h / w) if self._out_driver == "w"
+                           else (self.out_w, self.out_h.value() * w / h))
+        follower.blockSignals(True)
+        follower.setValue(max(round(value), 1))
+        follower.blockSignals(False)
+        out = process_frame(self._frame, self.canvas.box, self._target(), self._how())
+        self.preview.set_image(out)
+        self.size_lbl.setText(tr("output_size", w=out.shape[1], h=out.shape[0]))
+
+    def _folder_edited(self):
+        if self.result.kind != "busy":
+            self.result.clear()
+
+    def _choose_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, tr("choose_folder"), os.path.dirname(self.folder_edit.text()))
+        if folder:
+            self.folder_edit.setText(os.path.normpath(folder))
+            self._folder_edited()
+
+    def _folder(self):
+        typed = self.folder_edit.text().strip().strip('"')
+        return os.path.normpath(os.path.join(os.path.dirname(self.source.path), typed)) if typed else ""
 
     def _export(self):
-        if not self.source:
+        typing = self.focusWidget()
+        if isinstance(typing, QAbstractSpinBox):
+            typing.interpretText()  # Ctrl+E can come before a typed number is taken over
+        if not self.export_btn.isEnabled() or self._export_job:
             return
-        out_dir = self.out_edit.text().strip()
-        if not out_dir:
-            QMessageBox.warning(self, "缺少输出目录", "请先选择输出文件夹")
+        folder = self._folder()
+        if not folder:
+            self.result.tell("bad", ("folder_empty", {}))
+            self.folder_edit.setFocus()
             return
-        import math
+        old = existing_images(folder)
+        if old or (self.zip_cb.isChecked() and os.path.exists(folder + ".zip")):
+            self.result.tell("info", ("folder_used", {"n": len(old)}) if old else ("zip_used", {}),
+                             actions=[("replace", self._export_over), ("new_folder", self._export_beside)])
+            return
+        self._run_export(folder, False)
 
-        rect = self.canvas.rect_ints()
-        fmt = self.fmt_combo.currentText().lower()
-        make_zip = self.zip_cb.isChecked()
-        step = max(1, self.sp_step.value())
-        target = self._target_size()
-        resample = self._resample()
-        a, b = self._start_frame(), self._end_frame()
-        dedup = self.sp_dedup.value() if self.dedup_cb.isChecked() else None
+    def _export_over(self):
+        self._run_export(self._folder(), True)
 
-        self._set_busy(True)
-        self.progress.setVisible(True)
-        self.progress.setRange(0, max(1, math.ceil((b - a + 1) / step)))
-        self.progress.setValue(0)
-        self.status_lbl.setText("导出中...")
+    def _export_beside(self):
+        folder = free_folder(self._folder())
+        self.folder_edit.setText(folder)
+        self._run_export(folder, False)
 
-        self._thread = QThread()
-        self._worker = ExportWorker(self.path, rect, out_dir, fmt, make_zip, step,
-                                    target, resample, a, b, dedup)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.progress.connect(self._on_progress)
-        self._worker.finished.connect(self._on_done)
-        self._worker.error.connect(self._on_error)
-        self._worker.finished.connect(self._thread.quit)
-        self._worker.error.connect(self._thread.quit)
-        self._thread.start()
+    def _run_export(self, folder, replace):
+        self._stop_play()
+        source = self.source
+        options = dict(
+            rect=self.canvas.box, folder=folder, fmt=self.format_box.currentText().lower(),
+            make_zip=self.zip_cb.isChecked(), step=self.step_sp.value(), target_size=self._target(),
+            resample=self._how(), first=self.first, last=self.last, replace=replace,
+            skip_similar=SIMILAR[self.similar_box.currentData()] if self.similar_cb.isChecked() else None)
 
-    def _on_progress(self, done, total):
-        self.progress.setMaximum(total)
-        self.progress.setValue(done)
+        def work(job):
+            reader = source.clone()
+            try:
+                return export_frames(reader, progress=job.report, stopping=job.stopping, **options)
+            finally:
+                reader.close()
 
-    def _on_done(self, saved, zip_path):
-        self._set_busy(False)
-        self.progress.setVisible(False)
-        msg = f"完成: 导出 {saved} 帧 → {self.out_edit.text()}"
-        if zip_path:
-            msg += f"\nzip: {zip_path}"
-        self.status_lbl.setText(msg)
+        self._export_job = self._job(work, self._exported, self._export_failed, self._export_cancelled,
+                                     self._export_progress)
+        self.result.tell("busy", ("exporting", {"done": 0, "total": f"{self._images():,}"}),
+                         actions=[("cancel", self._export_job.cancel)], progress=True)
+        self._enable()
+        self._start(self._export_job)
 
-    def _on_error(self, msg):
-        self._set_busy(False)
-        self.progress.setVisible(False)
-        self.status_lbl.setText("")
-        QMessageBox.critical(self, "导出失败", msg)
+    def _export_progress(self, job, done, total):
+        if job is self._export_job:
+            self.result.advance(done, total, ("exporting", {"done": f"{done:,}", "total": f"{total:,}"}))
 
-    def _set_busy(self, busy):
-        if busy:
-            self._stop_playback()
-        for w in (self.open_btn, self.export_btn, self.frame_slider, self.frame_spin,
-                  self.play_btn, self.detect_btn):
-            w.setEnabled(not busy)
+    def _exported(self, job, r):
+        self._export_job = None
+        self._enable()
+        self._last_folder = r.folder
+        n, k = f"{r.saved:,}", f"{r.skipped:,}"
+        msg = (("saved_skipped", {"n": n, "k": k}) if r.skipped else
+               ("saved_1", {}) if r.saved == 1 else ("saved_n", {"n": n}))
+        self.result.tell("ok", msg, actions=[("open_folder", self._open_folder)])
+
+    def _export_failed(self, job, exc):
+        self._export_job = None
+        self._enable()
+        self.result.tell("bad", message_of(exc))
+
+    def _export_cancelled(self, job):
+        self._export_job = None
+        self._enable()
+        self.result.tell("info", ("export_cancelled", {}))
+
+    def _open_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_folder))
+
+    def _confirm_quit(self):
+        ask = QMessageBox(self)
+        ask.setWindowTitle(tr("quit_title"))
+        ask.setText(tr("quit_text"))
+        stop = ask.addButton(tr("quit_yes"), QMessageBox.DestructiveRole)
+        ask.setDefaultButton(ask.addButton(tr("quit_no"), QMessageBox.RejectRole))
+        ask.exec()
+        return ask.clickedButton() is stop
 
     def closeEvent(self, e):
-        self._stop_playback()
+        if self._export_job and not self._confirm_quit():
+            e.ignore()
+            return
+        self._stop_play()
+        for t in self._threads:
+            if isinstance(t, Job):
+                t.cancel()
+        for t in self._threads:
+            t.wait()
         if self.source:
             self.source.close()
         super().closeEvent(e)
 
 
 def main():
-    import sys
-
     if sys.platform == "win32":
-        try:
-            import ctypes
+        import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FrameCropper")
-        except Exception:
-            pass
-
+        # or the taskbar groups it under Python, with Python's icon
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FrameCropper")
     app = QApplication(sys.argv)
-    app.setWindowIcon(app_icon())
+    app.setApplicationName("FrameCropper")
+    app.setWindowIcon(QIcon(os.path.join(theme.ASSETS, "icon.ico")))
+    theme.apply(app)
     win = MainWindow()
     win.show()
+    if len(app.arguments()) > 1:
+        win.open_path(app.arguments()[1])
     sys.exit(app.exec())
 
 
