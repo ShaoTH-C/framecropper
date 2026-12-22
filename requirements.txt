@@ -1,6 +1,5 @@
-PySide6
-opencv-python
-Pillow
-numpy
-imageio
+PySide6-Essentials>=6.5
+opencv-python-headless
 imageio-ffmpeg
+Pillow>=9.1
+numpy

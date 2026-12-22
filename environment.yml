@@ -5,7 +5,7 @@ dependencies:
   - python=3.11
   - pyside6
   - opencv
+  - imageio-ffmpeg
   - pillow
   - numpy
-  - imageio
-  - imageio-ffmpeg
+  - pytest
