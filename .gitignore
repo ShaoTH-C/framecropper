@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.venv/
 .cache/
 .idea/
 *.swp
@@ -10,10 +11,11 @@ __pycache__/
 
 *_crop/
 *_crop.zip
-tests/_tmp/
 *.mp4
 *.gif
-!tests/assets/*.gif
+!assets/windmill.mp4
 
 .DS_Store
 Thumbs.db
+
+_scratch/
