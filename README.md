@@ -62,7 +62,7 @@ On Windows, `FrameCropper.bat` starts the program without a console window, and 
 | `,` `.` | One frame back or forward |
 | `I` `O` | Start or end the range at the current frame |
 | Arrow keys, with `Shift` | Move the box by 1 pixel, by 10 |
-| `PageUp` `PageDown` `Home` `End` | On the film strip: 10 frames back or forward, start or end of the range |
+| `Left` `Right`, `PageUp` `PageDown`, `Home` `End` | On the film strip: 1 frame back or forward, 10 frames, start or end of the range |
 
 ## How it works
 

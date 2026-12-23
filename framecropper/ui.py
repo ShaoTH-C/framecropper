@@ -259,6 +259,12 @@ class MainWindow(QMainWindow):
         body.addLayout(left, 1)
         body.addWidget(self._build_side())
 
+        # a click on these focuses the window, which passes it on to the picture
+        self.setFocusPolicy(Qt.ClickFocus)
+        for kind in (QPushButton, QCheckBox, QComboBox, QScrollArea):
+            for w in root.findChildren(kind):
+                w.setFocusPolicy(Qt.TabFocus)
+
         for keys, action in ((QKeySequence.Open, self._choose_file), ("Ctrl+E", self._export)):
             QShortcut(QKeySequence(keys), self, action)
 
@@ -560,6 +566,9 @@ class MainWindow(QMainWindow):
     def _enable(self):
         busy = bool(self._export_job or self._loop_job)
         ready = self.source is not None and not busy
+        over = not busy and not self.canvas.isEnabled()
+        if busy:
+            self.setFocus()  # or Qt passes it on to the language button
         self.open_btn.setEnabled(not busy)
         self.canvas.setEnabled(not busy)
         for w in (self.transport, self.settings_page, self.save_lbl, self.folder_edit, self.folder_btn, self.export_btn):
@@ -572,6 +581,8 @@ class MainWindow(QMainWindow):
         for key in "wh":
             self.box_sp[key].setEnabled(ready and not self.lock_cb.isChecked())
         self.shape_box.setEnabled(ready and not self.lock_cb.isChecked())
+        if over:
+            self.canvas.setFocus()
 
     def _start(self, thread):
         thread.finished.connect(self._reap)
@@ -720,6 +731,10 @@ class MainWindow(QMainWindow):
         s = self.source
         self.clock_lbl.setText(clock(s.times[self.current]) if s else clock(0))
         self.frame_lbl.setText(tr("frame_of", i=f"{self.current + 1:,}", n=f"{s.count:,}") if s else "")
+
+    def focusInEvent(self, e):
+        if e.reason() == Qt.MouseFocusReason:
+            self.canvas.setFocus()
 
     def keyPressEvent(self, e):
         action = {Qt.Key_Space: self._toggle_play, Qt.Key_I: self._start_here, Qt.Key_O: self._end_here,

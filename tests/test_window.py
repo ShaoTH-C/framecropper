@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from clips import gif, picture
 from PIL import Image
-from PySide6.QtCore import QPointF, QSettings, Qt
+from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
@@ -64,6 +64,10 @@ def drag(win, a, b):
     QTest.mouseMove(c, at(win, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
     QTest.mouseMove(c, at(win, *b))
     QTest.mouseRelease(c, Qt.LeftButton, Qt.NoModifier, at(win, *b))
+
+
+def click(w):
+    QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, QPoint(9, w.height() // 2))
 
 
 def fields(win):
@@ -253,6 +257,49 @@ def test_keys(sample):
     assert sample._player
     QTest.keyClick(sample.canvas, Qt.Key_Space)
     assert not sample._player
+
+
+@pytest.mark.parametrize("name", ["whole_btn", "full_btn", "lock_cb", "zip_cb", "lang_btn", "settings_page"])
+def test_a_click_gives_the_keys_back_to_the_picture(sample, name):
+    sample.box_sp["w"].setValue(100)
+    x = sample.box_sp["x"]
+    x.setFocus()
+    x.selectAll()
+    QTest.keyClicks(x, "50")
+    click(getattr(sample, name))
+    assert sample.canvas.box[0] == (0 if name == "full_btn" else 50)
+    sample.canvas.set_box((50, 34, 100, 200))
+    QTest.keyClick(sample.focusWidget(), Qt.Key_Right)
+    assert sample.canvas.box == (51, 34, 100, 200)
+    QTest.keyClick(sample.focusWidget(), Qt.Key_Space)
+    assert sample._player
+
+
+@pytest.mark.parametrize("by", ["mouse", "keyboard"])
+def test_the_picture_has_the_keys_after_a_job(sample, by):
+    for button, job in ((sample.loop_btn, "_loop_job"), (sample.export_btn, "_export_job")):
+        if by == "mouse":
+            click(button)
+        else:
+            button.setFocus()
+            QTest.keyClick(button, Qt.Key_Space)
+        assert getattr(sample, job) and sample.focusWidget() is not sample.lang_btn
+        wait(lambda: getattr(sample, job) is None)
+        QTest.keyClick(sample.focusWidget(), Qt.Key_Space)
+        assert sample._player and i18n.language() == "en"
+        QTest.keyClick(sample.focusWidget(), Qt.Key_Space)
+        assert not sample._player
+
+
+def test_tab_goes_through_the_buttons(win):
+    def tab():
+        QTest.keyClick(win.focusWidget(), Qt.Key_Tab)
+        return win.focusWidget()
+
+    assert [tab() for _ in range(4)] == [win.open_btn, win.lang_btn, win.choose_btn, win.sample_btn]
+    load(win, ui.SAMPLE)
+    win.export_btn.setFocus()
+    assert [tab() for _ in range(4)] == [win.open_btn, win.lang_btn, win.canvas, win.prev_btn]
 
 
 def test_playback_stays_in_the_range(sample):
