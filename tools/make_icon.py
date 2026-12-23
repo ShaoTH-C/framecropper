@@ -4,7 +4,7 @@ from PIL import Image, ImageDraw
 
 SIZES = (16, 24, 32, 48, 64, 128, 256)
 INK, PAPER, PENCIL = "#23211F", "#EDEAE5", "#F0572B"
-OUT = Path(__file__).resolve().parent.parent / "assets" / "icon.ico"
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def draw(size):
@@ -33,4 +33,5 @@ def draw(size):
 
 
 images = [draw(s) for s in SIZES]
-images[-1].save(OUT, sizes=[(s, s) for s in SIZES], append_images=images[:-1])
+images[-1].save(ROOT / "assets" / "icon.ico", sizes=[(s, s) for s in SIZES], append_images=images[:-1])
+images[-1].save(ROOT / "docs" / "icon.png")
