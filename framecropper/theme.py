@@ -33,7 +33,6 @@ QLabel[role="head"] {{ font-size: 14px; font-weight: 600; }}
 QLabel[role="muted"] {{ color: {muted}; font-size: 12px; }}
 QLabel[role="note"] {{ color: {bad}; font-size: 12px; }}
 QLabel[role="clock"] {{ font-size: 14px; font-weight: 600; }}
-QLabel[role="title"] {{ font-size: 22px; font-weight: 600; }}
 QPushButton {{
     background: {field}; border: 1px solid {line}; border-radius: 6px;
     padding: 0 12px; min-height: 28px;
@@ -93,6 +92,12 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
 QToolTip {{ background: {panel}; color: {text}; border: 1px solid {line}; padding: 4px; }}
 """
 
+START = """
+QLabel[role="title"] {{ font-size: {title}px; font-weight: 600; padding-top: {gap}px; }}
+QLabel[role="muted"] {{ font-size: {types}px; padding: {gap4}px 0 {gap}px; }}
+QPushButton {{ font-size: {button}px; min-height: {tall}px; padding: 0 {side}px; }}
+"""
+
 colors = dict(LIGHT)
 
 
@@ -119,6 +124,11 @@ def apply(app, dark=None):
     app.setPalette(pal)
     app.setStyleSheet(SHEET.format(mode="dark" if dark else "light",
                                    assets=ASSETS.replace("\\", "/"), **colors))
+
+
+def start_sheet(k):
+    return START.format(title=round(24 * k), types=round(7 + 5 * k), gap=round(16 * k), gap4=round(4 * k),
+                        button=round(9 + 5 * k), tall=round(22 + 16 * k), side=round(8 + 10 * k))
 
 
 def _shape(name, p):

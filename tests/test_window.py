@@ -8,7 +8,7 @@ from clips import gif, picture
 from PIL import Image
 from PySide6.QtCore import QPointF, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
 from framecropper import i18n, theme, ui
 from framecropper.canvas import dragged, fit, shaped
@@ -114,7 +114,7 @@ def test_locked_size_only_moves(sample):
 def test_typed_box_never_differs_from_the_real_one(sample):
     sample.box_sp["x"].setValue(500)
     assert fields(sample) == sample.canvas.box == (440, 34, 200, 200)
-    assert sample.box_note.text() == "The box was moved back inside the frame."
+    assert sample.box_note.text() == "Box moved back inside the frame"
     sample.box_sp["w"].setValue(5000)
     assert fields(sample) == sample.canvas.box == (0, 34, 640, 200)
     assert "640 × 360" in sample.box_note.text()
@@ -172,7 +172,7 @@ def test_cancel_an_export(sample, tmp_path, monkeypatch):
     assert sample.result.text.text().startswith("Saving ")
     sample.result.buttons[0].click()
     wait(lambda: sample._export_job is None)
-    assert sample.result.text.text() == "Cancelled. Nothing was saved."
+    assert sample.result.text.text() == "Cancelled, nothing saved"
     assert not (tmp_path / "图片 out").exists()
     assert sample.export_btn.isEnabled()
 
@@ -197,7 +197,7 @@ def test_unwritable_folder(sample, tmp_path):
     assert sample.result.kind == "bad" and sample.result.text.text() == "This path is a file, not a folder."
     sample.folder_edit.setText("  ")
     export(sample)
-    assert sample.result.text.text() == "Choose where to save the images first."
+    assert sample.result.text.text() == "Choose a folder first."
 
 
 def test_bad_file_keeps_the_open_one(sample, tmp_path):
@@ -213,7 +213,7 @@ def test_find_loop(sample):
     sample.loop_btn.click()
     wait(lambda: sample._loop_job is None)
     assert (sample.first, sample.last) == (0, 29)
-    assert "every 30 frames" in sample.banner.text.text()
+    assert sample.banner.text.text() == "Loop found, 30 frames"
     sample.box_sp["w"].setValue(120)
     assert not sample.banner.isVisible()
     sample._whole_range()
@@ -298,7 +298,7 @@ def test_both_languages(sample):
     sample.box_sp["w"].setValue(5000)
     sample.lang_btn.click()
     assert sample.export_btn.text() == "导出 96 张" and sample.lang_btn.text() == "English"
-    assert sample.box_note.text() == "画面只有 640 × 360，选框已缩小。"
+    assert sample.box_note.text() == "选框不能超出画面 (640 × 360)"
     assert sample.settings.value("language") == "zh"
     sample.lang_btn.click()
     assert sample.export_btn.text() == "Export 96 images"
@@ -314,6 +314,18 @@ def test_nothing_is_cut_off_in_the_smallest_window(sample, lang):
     for b in sample.findChildren(QPushButton):
         if b.isVisible() and b.text():
             assert b.width() >= b.sizeHint().width(), b.text()
+
+
+def test_start_page_follows_the_window(win):
+    heights = []
+    for size in ((100, 100), (1920, 1080), (100, 100)):
+        win.resize(*size)
+        app.processEvents()
+        page = win.stage.currentWidget()
+        for w in page.findChildren(QWidget):
+            assert page.rect().contains(w.geometry()) and w.width() >= w.sizeHint().width()
+        heights.append(win.choose_btn.height())
+    assert heights[0] == heights[2] < heights[1]
 
 
 def test_cut_off_gif_says_so(win, tmp_path):

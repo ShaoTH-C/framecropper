@@ -40,6 +40,7 @@ from .jobs import Job, Player
 from .loopdetect import collect_signatures, find_loop_period
 from .timeline import Timeline, make_thumbs
 
+ICON = os.path.join(theme.ASSETS, "icon.ico")
 SAMPLE = os.path.join(theme.ASSETS, "windmill.mp4")
 SAMPLE_BOX = (236, 34, 200, 200)
 SHAPES = ((1, 1), (4, 3), (3, 2), (16, 9), (9, 16))
@@ -132,6 +133,33 @@ class Notice(QFrame):
             b.setVisible(n < len(self._actions))
             if n < len(self._actions):
                 b.setText(tr(self._actions[n][0]))
+
+
+class StartPage(QWidget):
+    def __init__(self, title, types, buttons):
+        super().__init__()
+        self.setMinimumSize(440, 220)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        box.addStretch(4)
+        self.art = QLabel()
+        for w in (self.art, title, types):
+            w.setAlignment(Qt.AlignHCenter)
+            box.addWidget(w)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addStretch(1)
+        for b in buttons:
+            row.addWidget(b)
+        row.addStretch(1)
+        box.addLayout(row)
+        box.addStretch(5)
+
+    def resizeEvent(self, e):
+        k = min(max(min(self.width() / 600, self.height() / 330), 1), 2.4)
+        self.art.setPixmap(QIcon(ICON).pixmap(QSize(round(76 * k), round(76 * k))))
+        self.setStyleSheet(theme.start_sheet(k))
 
 
 class MainWindow(QMainWindow):
@@ -256,31 +284,11 @@ class MainWindow(QMainWindow):
         return bar
 
     def _build_empty(self):
-        page = QWidget()
-        box = QVBoxLayout(page)
-        box.setSpacing(0)
-        box.addStretch(3)
-        art = QLabel()
-        art.setPixmap(QIcon(os.path.join(theme.ASSETS, "icon.ico")).pixmap(QSize(72, 72)))
-        title = self._label("empty_title", "title")
-        types = self._label("empty_types", "muted")
-        for w, gap in ((art, 18), (title, 6), (types, 22)):
-            w.setAlignment(Qt.AlignHCenter)
-            box.addWidget(w)
-            box.addSpacing(gap)
-        row = QHBoxLayout()
-        row.setSpacing(10)
         self.choose_btn = self._button("choose_file", self._choose_file)
         self.choose_btn.setProperty("primary", True)
         self.sample_btn = self._button("sample", self._open_sample)
-        self.sample_btn.setMinimumHeight(40)
-        row.addStretch(1)
-        row.addWidget(self.choose_btn)
-        row.addWidget(self.sample_btn)
-        row.addStretch(1)
-        box.addLayout(row)
-        box.addStretch(4)
-        return page
+        return StartPage(self._label("empty_title", "title"), self._label("empty_types", "muted"),
+                         (self.choose_btn, self.sample_btn))
 
     def _build_transport(self):
         self.transport = QWidget()
@@ -321,8 +329,8 @@ class MainWindow(QMainWindow):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.start_sp = self._number(0, 0, 0, "start_tip", self._range_typed, 3)
-        self.end_sp = self._number(0, 0, 0, "end_tip", self._range_typed, 3)
+        self.start_sp = self._number(0, 0, 0, "start", self._range_typed, 3)
+        self.end_sp = self._number(0, 0, 0, "end", self._range_typed, 3)
         for sp in (self.start_sp, self.end_sp):
             sp.setFixedWidth(88)
         self.count_lbl = QLabel()
@@ -330,7 +338,7 @@ class MainWindow(QMainWindow):
         self.start_btn = self._button("start_here", self._start_here, "start_tip")
         self.end_btn = self._button("end_here", self._end_here, "end_tip")
         self.whole_btn = self._button("whole", self._whole_range)
-        self.loop_btn = self._button("loop", self._find_loop, "loop_tip")
+        self.loop_btn = self._button("loop", self._find_loop)
         row.addWidget(self._label("range"))
         row.addWidget(self.start_sp)
         row.addWidget(self._label("to"))
@@ -417,7 +425,6 @@ class MainWindow(QMainWindow):
         self.lock_cb = QCheckBox()
         self.lock_cb.toggled.connect(self._lock_changed)
         self._t(self.lock_cb.setText, "lock")
-        self._t(self.lock_cb.setToolTip, "lock_tip")
         self.hide_cb = QCheckBox()
         self.hide_cb.toggled.connect(self._hide_changed)
         self._t(self.hide_cb.setText, "hide_rest")
@@ -455,11 +462,10 @@ class MainWindow(QMainWindow):
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        self.step_sp = self._number(1, 99999, 1, "every_before", self._refresh_count)
-        row.addWidget(self._label("every_before"))
-        row.addWidget(self.step_sp)
-        row.addWidget(self._label("every_after"))
+        self.step_sp = self._number(1, 99999, 1, "step", self._refresh_count)
+        row.addWidget(self._label("step"))
         row.addStretch(1)
+        row.addWidget(self.step_sp)
         box.addLayout(row)
 
         row = QHBoxLayout()
@@ -470,7 +476,7 @@ class MainWindow(QMainWindow):
         for key in SIMILAR:
             self.similar_box.addItem("", key)
         self.similar_box.setCurrentIndex(1)
-        self._t(self.similar_box.setToolTip, "similar_tip")
+        self._t(self.similar_box.setAccessibleName, "similar")
         row.addWidget(self.similar_cb)
         row.addStretch(1)
         row.addWidget(self.similar_box)
@@ -597,7 +603,7 @@ class MainWindow(QMainWindow):
             return
         types = " ".join("*" + ext for ext in MEDIA_EXTS)
         path, _ = QFileDialog.getOpenFileName(
-            self, tr("open_title"), self.settings.value("folder") or "",
+            self, tr("open"), self.settings.value("folder") or "",
             f"{tr('filter_media')} ({types});;{tr('filter_all')} (*)")
         if path:
             self.settings.setValue("folder", os.path.dirname(path))
@@ -1057,7 +1063,7 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FrameCropper")
     app = QApplication(sys.argv)
     app.setApplicationName("FrameCropper")
-    app.setWindowIcon(QIcon(os.path.join(theme.ASSETS, "icon.ico")))
+    app.setWindowIcon(QIcon(ICON))
     theme.apply(app)
     win = MainWindow()
     win.show()
