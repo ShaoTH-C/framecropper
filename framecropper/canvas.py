@@ -137,6 +137,8 @@ class Canvas(QWidget):
         ix, iy = min(GRIP, r.width() / 4), min(GRIP, r.height() / 4)
         grip = "n" if pos.y() < r.top() + iy else "s" if pos.y() > r.bottom() - iy else ""
         grip += "w" if pos.x() < r.left() + ix else "e" if pos.x() > r.right() - ix else ""
+        if not grip and self.box[2:] == self.size_in_pixels():
+            return None  # nowhere to move it, draw a new one
         return grip or "move"
 
     def mousePressEvent(self, e):

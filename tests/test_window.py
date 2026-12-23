@@ -102,6 +102,12 @@ def test_stray_click_keeps_the_box(sample):
     assert sample.canvas.box == before
 
 
+def test_draw_over_the_full_frame(sample):
+    sample._full_frame()
+    drag(sample, (60, 200), (180, 290))
+    assert near(sample.canvas.box, (60, 200, 120, 90))
+
+
 def test_locked_size_only_moves(sample):
     sample.lock_cb.setChecked(True)
     drag(sample, (300, 120), (330, 140))
