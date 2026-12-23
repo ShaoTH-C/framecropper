@@ -270,6 +270,12 @@ def test_loop_period():
     assert find_loop_period(np.full((10, 4), 50, np.int16)) == 1
 
 
+def test_loop_needs_two_rounds():
+    turn = np.arange(61)[:, None] / 30 + np.arange(8) / 8
+    sigs = (100 + 80 * np.sin(2 * np.pi * turn)).astype(np.int16)
+    assert [find_loop_period(sigs[:n]) for n in (57, 58, 59, 60, 61)] == [None, None, None, 30, 30]
+
+
 def test_loop_is_judged_inside_the_box(tmp_path):
     frames = []
     for i in range(24):

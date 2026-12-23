@@ -47,7 +47,7 @@ def find_loop_period(sigs, min_repeats=2):
     if n < 4:
         return None
     max_p = n // min_repeats
-    E = period_error_curve(sigs, max_p)
+    E = period_error_curve(sigs, max_p + 1)
     baseline = float(E[: min(5, len(E))].min())
     peak = float(E.max())
     if peak < 0.5:
@@ -67,5 +67,5 @@ def find_loop_period(sigs, min_repeats=2):
                 if E[j] < E[best]:
                     best = j
                 j += 1
-            return best + 1
+            return best + 1 if best < max_p else None  # still falling, one round is longer
     return None
