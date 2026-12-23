@@ -24,7 +24,7 @@ FrameCropper is a desktop program that turns one part of a clip into an image se
 - Draw the box with the mouse or type it in pixels, with a free, fixed or custom ratio
 - Lock the size and move only the position, by 1 or 10 pixels with the arrow keys
 - Find loop: looks for the frame where the motion inside the box starts over and sets the range to one round
-- Resize to an exact size, Lanczos or nearest neighbor
+- Resize to a set width or height, Lanczos or nearest neighbor
 - Save every nth frame, or skip frames that look like the last one saved
 - PNG or JPG, also packed as a zip; transparent GIFs stay transparent in PNG
 - Play the range at 0.25× to 4× and step through single frames

@@ -914,6 +914,7 @@ class MainWindow(QMainWindow):
         self.canvas.ratio = a / b if n else None
         if self.canvas.ratio and self.source:
             self.canvas.set_box(shaped(self.canvas.box, a / b, (self.source.width, self.source.height)))
+        self._refresh_output()
 
     def _lock_changed(self, on):
         self.canvas.locked = on
@@ -948,8 +949,9 @@ class MainWindow(QMainWindow):
             self.size_lbl.setText("")
             return
         _, _, w, h = self.canvas.box
-        follower, value = ((self.out_h, self.out_w.value() * h / w) if self._out_driver == "w"
-                           else (self.out_w, self.out_h.value() * w / h))
+        ratio = self.canvas.ratio or w / h
+        follower, value = ((self.out_h, self.out_w.value() / ratio) if self._out_driver == "w"
+                           else (self.out_w, self.out_h.value() * ratio))
         follower.blockSignals(True)
         follower.setValue(max(round(value), 1))
         follower.blockSignals(False)

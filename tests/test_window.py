@@ -342,6 +342,17 @@ def test_resize_follows_the_box(sample):
     assert sample.out_w.value() == 100
 
 
+def test_resize_keeps_to_a_set_ratio(sample):
+    sample.resize_cb.setChecked(True)
+    sample.box_sp["w"].setValue(152)
+    sample.box_sp["h"].setValue(48)
+    sample.out_w.setValue(159)
+    sample.out_w.setValue(160)
+    assert sample.size_lbl.text() == "160 × 51 px"
+    sample.shape_box.setCurrentIndex(sample.shape_box.count() - 1)
+    assert sample.canvas.box[2:] == (152, 48) and sample.size_lbl.text() == "160 × 50 px"
+
+
 def test_both_languages(sample):
     assert set(i18n.EN) == set(i18n.ZH)
     names = lambda s: sorted(f[1] for f in string.Formatter().parse(s) if f[1])
