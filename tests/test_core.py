@@ -211,6 +211,14 @@ def test_cancel_leaves_the_folder_alone(clip, tmp_path):
     assert exported(out) == [0, 1]
 
 
+def test_cancel_removes_the_folders_it_made(clip, tmp_path):
+    (tmp_path / "mine").mkdir()
+    calls = iter([False, False, False, True])
+    with pytest.raises(Cancelled):
+        export_frames(clip, (0, 0, W, H), tmp_path / "mine" / "new" / "out", stopping=lambda: next(calls))
+    assert os.listdir(tmp_path / "mine") == []
+
+
 def test_disk_runs_full(clip, tmp_path, monkeypatch):
     out = tmp_path / "out"
     export_frames(clip, (0, 0, W, H), out, last=1)

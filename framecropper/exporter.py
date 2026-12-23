@@ -71,6 +71,14 @@ def free_folder(folder):
     return f"{folder}_{n}"
 
 
+def missing_folders(folder):
+    found = []
+    while not os.path.isdir(folder) and os.path.dirname(folder) != folder:
+        found.append(folder)
+        folder = os.path.dirname(folder)
+    return found
+
+
 def explain(exc, folder):
     code = getattr(exc, "winerror", None)
     if exc.errno == errno.ENOSPC or code in (39, 112):
@@ -99,7 +107,7 @@ def export_frames(source, rect, folder, fmt="png", make_zip=False, step=1, targe
         raise UserError("folder_used", n=len(old))
 
     work = os.path.join(folder, f".framecropper-{os.getpid()}")
-    new_folder = not os.path.isdir(folder)
+    new_folders = missing_folders(folder)
     names, done, kept = [], 0, None
     try:
         os.makedirs(folder, exist_ok=True)
@@ -137,11 +145,12 @@ def export_frames(source, rect, folder, fmt="png", make_zip=False, step=1, targe
             os.replace(os.path.join(work, name), os.path.join(folder, name))
         if make_zip:
             os.replace(packed, zip_path)
-        new_folder = False
+        new_folders = []
     except OSError as exc:
         raise explain(exc, folder) from exc
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        if new_folder and os.path.isdir(folder) and not os.listdir(folder):
-            os.rmdir(folder)
+        for made in new_folders:
+            if os.path.isdir(made) and not os.listdir(made):
+                os.rmdir(made)
     return ExportResult(len(names), done - len(names), folder, zip_path)
