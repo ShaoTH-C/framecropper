@@ -20,6 +20,7 @@ CLIPS = {
     "b-frames.mp4": X264,
     "variable rate.mp4": [*VFR, *X264],
     "variable rate.mkv": [*VFR, *X264],
+    "variable rate, keyframes.mp4": [*VFR, *X264[:-1], "25"],
     "shared timestamps.mp4": [*SHARED_STAMPS, *X264],
     "b-frames.avi": MPEG4,
     "stream.ts": [*X264[:-1], "40"],

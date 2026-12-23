@@ -66,7 +66,7 @@ On Windows, `FrameCropper.bat` starts the program without a console window, and 
 
 ## How it works
 
-Frames are looked up by timestamp, not by number. In a 120-frame clip that changes its frame rate twice, OpenCV's own `CAP_PROP_POS_FRAMES` returned a wrong picture for 28 of 40 random frames, up to 14 frames off. FrameCropper returned the right one 40 times.
+Frames are looked up by timestamp, not by number. In a 120-frame H.264 clip with a keyframe every 25 frames that changes its frame rate twice, OpenCV's own `CAP_PROP_POS_FRAMES` returned a wrong picture for 28 of 40 random frames, up to 14 frames off. FrameCropper returned the right one 40 times.
 
 Find loop shrinks the box to 32 × 32 grey pixels in every frame, compares the range with itself at each shift up to half its length, and takes the first shift where the picture has moved away and come back. The range has to hold at least two rounds and at most 10,000 frames.
 
