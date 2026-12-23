@@ -47,7 +47,7 @@ conda activate framecrop
 python run.py
 ```
 
-On Windows, `FrameCropper.bat` starts the program without a console window, and `tools\make_shortcut.ps1` puts a shortcut to it on the desktop.
+On Windows, `FrameCropper.bat` starts the program without a console window, and `powershell -ExecutionPolicy Bypass -File tools\make_shortcut.ps1` puts a shortcut to it on the desktop.
 
 ## Supported formats
 
