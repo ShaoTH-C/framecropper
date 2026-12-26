@@ -10,14 +10,20 @@ Cut the same rectangle out of every frame of a video or GIF and save numbered im
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/demo-dark.webp">
-  <img src="docs/demo-light.webp" width="900" alt="A box is drawn around the sails of a windmill, Find loop shortens the range to 30 frames, and 30 images are saved">
+  <img src="docs/demo-light.webp" width="900" alt="Cropping the Moon’s transit across Earth">
 </picture></p>
 
 </div>
 
-FrameCropper is a desktop program that turns one part of a clip into an image sequence, for example for a sprite or a 160 × 50 pixel display. The recording above ends in these 30 files, a quarter turn of the sails:
+FrameCropper cuts a fixed region out of a video or GIF on your desktop. Save the frames at their original size or resize them for a sprite or a small display.
 
-<img src="docs/frames.webp" width="900" alt="30 square pictures of the windmill, the sails 3 degrees further in each">
+## Try the example
+
+Open **Example** and click **Find loop**. The range drops from 100 frames to 50. Set **Frame step** to **5** and export to get these ten 352 × 352 PNGs.
+
+<img src="docs/frames.webp" width="900" alt="Ten frames of the lunar transit">
+
+The [sample clip](assets/moon.mp4) uses ten consecutive views from the [NASA DSCOVR/EPIC team](https://svs.gsfc.nasa.gov/11971/). The sequence plays twice so you can try loop detection. The [original WebM](https://commons.wikimedia.org/wiki/File:EPIC_View_of_Moon_Transiting_the_Earth.webm) is public domain in the US.
 
 ## Features
 

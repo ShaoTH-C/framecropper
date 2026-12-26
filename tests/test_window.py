@@ -115,18 +115,18 @@ def test_draw_over_the_full_frame(sample):
 def test_locked_size_only_moves(sample):
     sample.lock_cb.setChecked(True)
     drag(sample, (300, 120), (330, 140))
-    assert near(sample.canvas.box, (266, 54, 200, 200))
+    assert near(sample.canvas.box, (174, 8, 352, 352))
     drag(sample, (100, 300), (100, 300))
-    assert sample.canvas.box == (0, 160, 200, 200)
+    assert sample.canvas.box == (0, 8, 352, 352)
     assert not sample.box_sp["w"].isEnabled()
 
 
 def test_typed_box_never_differs_from_the_real_one(sample):
     sample.box_sp["x"].setValue(500)
-    assert fields(sample) == sample.canvas.box == (440, 34, 200, 200)
+    assert fields(sample) == sample.canvas.box == (288, 4, 352, 352)
     assert sample.box_note.text() == "Box moved back inside the frame"
     sample.box_sp["w"].setValue(5000)
-    assert fields(sample) == sample.canvas.box == (0, 34, 640, 200)
+    assert fields(sample) == sample.canvas.box == (0, 4, 640, 352)
     assert "640 × 360" in sample.box_note.text()
     sample.box_sp["w"].setValue(100)
     assert not sample.box_note.isVisible()
@@ -134,7 +134,7 @@ def test_typed_box_never_differs_from_the_real_one(sample):
 
 def test_shape(sample):
     sample.shape_box.setCurrentIndex(4)
-    assert sample.canvas.box[2:] == (200, 112)
+    assert sample.canvas.box[2:] == (352, 198)
     sample.box_sp["w"].setValue(320)
     assert sample.canvas.box[2:] == (320, 180)
     drag(sample, (20, 20), (220, 60))
@@ -214,29 +214,47 @@ def test_bad_file_keeps_the_open_one(sample, tmp_path):
     (tmp_path / "笔记.mp4").write_text("not a video " * 100)
     load(sample, tmp_path / "笔记.mp4")
     assert sample.banner.kind == "bad" and sample.banner.lead.text() == "Could not open 笔记.mp4"
-    assert sample.source.count == 96 and sample.export_btn.isEnabled()
+    assert sample.source.count == 100 and sample.export_btn.isEnabled()
     load(sample, ui.SAMPLE)
     assert not sample.banner.isVisible()
+
+
+def test_example_export(win, tmp_path):
+    win.sample_btn.click()
+    wait(lambda: win._open_job is None)
+    assert win.source.path == ui.SAMPLE
+    assert win.canvas.box == ui.SAMPLE_BOX
+    win.folder_edit.setText(str(tmp_path / "moon"))
+    win.loop_btn.click()
+    wait(lambda: win._loop_job is None)
+    win.step_sp.setValue(5)
+    assert win.export_btn.text() == "Export 10 images"
+    export(win)
+    files = sorted((tmp_path / "moon").glob("*.png"))
+    assert len(files) == 10
+    for i, file in enumerate(files):
+        with Image.open(file) as pic:
+            assert pic.size == (352, 352)
+            assert np.array_equal(pic, win.source.get_frame(5 * i)[4:356, 144:496])
 
 
 def test_find_loop(sample):
     sample.loop_btn.click()
     wait(lambda: sample._loop_job is None)
-    assert (sample.first, sample.last) == (0, 29)
-    assert sample.banner.text.text() == "Loop found, 30 frames"
+    assert (sample.first, sample.last) == (0, 49)
+    assert sample.banner.text.text() == "Loop found, 50 frames"
     sample.box_sp["w"].setValue(120)
     assert not sample.banner.isVisible()
-    sample._whole_range()
     sample._full_frame()
     sample.loop_btn.click()
     wait(lambda: sample._loop_job is None)
-    assert (sample.first, sample.last) == (0, 95) and "No loop" in sample.banner.text.text()
+    assert (sample.first, sample.last) == (0, 49) and "No loop" in sample.banner.text.text()
 
 
 def test_range_in_seconds(sample):
     sample.start_sp.setValue(1)
     sample.end_sp.setValue(2)
-    assert (sample.first, sample.last) == (24, 47)
+    assert (sample.first, sample.last) == (25, 49)
     sample._go(30)
     sample._start_here()
     sample._go(35)
@@ -249,10 +267,10 @@ def test_range_in_seconds(sample):
 def test_keys(sample):
     QTest.keyClick(sample.canvas, Qt.Key_Right, Qt.ShiftModifier)
     QTest.keyClick(sample.canvas, Qt.Key_Up)
-    assert sample.canvas.box == (246, 33, 200, 200)
+    assert sample.canvas.box == (154, 3, 352, 352)
     QTest.keyClick(sample.canvas, Qt.Key_Period)
     QTest.keyClick(sample.timeline, Qt.Key_Right)
-    assert sample.current == 2 and sample.frame_lbl.text() == "Frame 3 of 96"
+    assert sample.current == 2 and sample.frame_lbl.text() == "Frame 3 of 100"
     QTest.keyClick(sample.canvas, Qt.Key_Space)
     assert sample._player
     QTest.keyClick(sample.canvas, Qt.Key_Space)
@@ -336,7 +354,7 @@ def test_resize_follows_the_box(sample):
     sample.resize_cb.setChecked(True)
     sample.out_w.setValue(80)
     assert sample.out_h.value() == 80 and sample.size_lbl.text() == "80 × 80 px"
-    sample.box_sp["h"].setValue(100)
+    sample.box_sp["h"].setValue(176)
     assert sample.out_h.value() == 40
     sample.out_h.setValue(50)
     assert sample.out_w.value() == 100
@@ -361,11 +379,11 @@ def test_both_languages(sample):
 
     sample.box_sp["w"].setValue(5000)
     sample.lang_btn.click()
-    assert sample.export_btn.text() == "导出 96 张" and sample.lang_btn.text() == "English"
+    assert sample.export_btn.text() == "导出 100 张" and sample.lang_btn.text() == "English"
     assert sample.box_note.text() == "选框不能超出画面 (640 × 360)"
     assert sample.settings.value("language") == "zh"
     sample.lang_btn.click()
-    assert sample.export_btn.text() == "Export 96 images"
+    assert sample.export_btn.text() == "Export 100 images"
 
 
 @pytest.mark.parametrize("lang", ["en", "zh"])

@@ -13,7 +13,7 @@ __pycache__/
 *_crop.zip
 *.mp4
 *.gif
-!assets/windmill.mp4
+!assets/moon.mp4
 
 .DS_Store
 Thumbs.db

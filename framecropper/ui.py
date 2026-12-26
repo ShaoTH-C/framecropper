@@ -41,8 +41,8 @@ from .loopdetect import collect_signatures, find_loop_period
 from .timeline import Timeline, make_thumbs
 
 ICON = os.path.join(theme.ASSETS, "icon.ico")
-SAMPLE = os.path.join(theme.ASSETS, "windmill.mp4")
-SAMPLE_BOX = (236, 34, 200, 200)
+SAMPLE = os.path.join(theme.ASSETS, "moon.mp4")
+SAMPLE_BOX = (144, 4, 352, 352)
 SHAPES = ((1, 1), (4, 3), (3, 2), (16, 9), (9, 16))
 SPEEDS = (0.25, 0.5, 1, 2, 4)
 SIMILAR = {"strict": 0.4, "normal": 1.0, "loose": 3.0}  # mean grey difference, 0-255
