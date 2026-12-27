@@ -10,7 +10,7 @@ Cut the same rectangle out of every frame of a video or GIF and save numbered im
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/demo-dark.webp">
-  <img src="docs/demo-light.webp" width="900" alt="Cropping the Moon’s transit across Earth">
+  <img src="docs/demo-light.webp" width="900" alt="Lunar transit">
 </picture></p>
 
 </div>
@@ -21,7 +21,7 @@ FrameCropper cuts a fixed region out of a video or GIF on your desktop. Save the
 
 Open **Example** and click **Find loop**. The range drops from 100 frames to 50. Set **Frame step** to **5** and export to get these ten 352 × 352 PNGs.
 
-<img src="docs/frames.webp" width="900" alt="Ten frames of the lunar transit">
+<img src="docs/frames.webp" width="900" alt="Ten cropped frames">
 
 The [sample clip](assets/moon.mp4) uses ten consecutive views from the [NASA DSCOVR/EPIC team](https://svs.gsfc.nasa.gov/11971/). The sequence plays twice so you can try loop detection. The [original WebM](https://commons.wikimedia.org/wiki/File:EPIC_View_of_Moon_Transiting_the_Earth.webm) is public domain in the US.
 
